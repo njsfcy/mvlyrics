@@ -1,0 +1,1197 @@
+# -*- coding: utf-8 -*-
+"""
+MV 歌词字幕自动下载 —— Web 版（给 Docker / 极空间用）
+=================================================================
+复用桌面版 core.pyw 的全部逻辑（网易云搜索、歌词校验、SRT 生成），
+只把 tkinter 界面换成浏览器界面，端口默认 20213。
+
+用法：
+  python app.py                 # 默认 0.0.0.0:20213
+  MVS_PORT=20213 MVS_ROOT=/mv python app.py
+"""
+import os
+import csv
+import io
+import json
+import time
+import re
+import mimetypes
+import tempfile
+import subprocess
+import queue
+import threading
+import importlib.util
+from importlib.machinery import SourceFileLoader
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs, unquote
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CORE_PATH = os.environ.get('MVS_CORE') or os.path.join(HERE, 'core.pyw')
+PORT = int(os.environ.get('MVS_PORT', '20213'))
+ROOT = os.path.normpath(os.environ.get('MVS_ROOT', '/mv'))   # 容器里挂载 MV 的目录
+WORKERS = int(os.environ.get('MVS_WORKERS', '3'))
+
+_loader = SourceFileLoader('mvs_core', CORE_PATH)
+_spec = importlib.util.spec_from_loader('mvs_core', _loader)
+core = importlib.util.module_from_spec(_spec)
+_loader.exec_module(core)
+
+VERSION = '4.5'
+
+# ---------------- 配置（网页端可改） ----------------
+CFG_PATH = os.environ.get('MVS_CONFIG') or os.path.join(HERE, 'settings.json')
+
+
+def load_cfg():
+    try:
+        with open(CFG_PATH, 'r', encoding='utf-8') as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_cfg(cfg):
+    tmp = CFG_PATH + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, CFG_PATH)
+
+
+CFG = load_cfg()
+if CFG.get('proxy'):
+    core.set_proxy(CFG['proxy'])
+
+
+def probe(px, urls=None):
+    """按给定代理探测各站点连通性，返回 {名字: {ok, code/err, ms}}。
+
+    urls 传 [(名字, 地址)] 可自定义目标（诊断 YouTube 走没走代理用）。
+    """
+    import requests
+    tests = (('netease', 'https://music.163.com/api/cloudsearch/pc?s=a&type=1&limit=1'),
+             ('youtube', 'https://www.gstatic.com/generate_204'))
+    if urls:
+        tests = tuple(urls)
+    out = {}
+    for name, url in tests:
+        t0 = time.time()
+        try:
+            r = requests.get(url, proxies=px or None, timeout=8,
+                             headers={'User-Agent': core.UA})
+            out[name] = {'ok': r.status_code in (200, 204), 'code': r.status_code,
+                         'ms': int((time.time() - t0) * 1000)}
+        except Exception as e:
+            out[name] = {'ok': False, 'err': str(e)[:140],
+                         'ms': int((time.time() - t0) * 1000)}
+    return out
+
+
+# ---------------- 任务状态 ----------------
+class Job:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.running = False
+        self.stop = threading.Event()
+        self.thread = None
+        self.folder = ''
+        self.total = 0
+        self.done = 0
+        self.counts = {'ok': 0, 'maybe': 0, 'skip': 0, 'fail': 0}
+        self.rows = []
+        self.by_file = {}
+        self.index = {}          # file -> 在 rows 里的下标
+        self.append = False      # 本次是否接着已有表格跑（重新下载）
+        self.active = set()      # 正在处理的文件（本批）
+        self.queue = set()       # 本批还没跑完的文件（含正在处理的）
+        self.seq = 0
+        self.events = []
+        self.started = 0.0
+
+    def snapshot(self):
+        with self.lock:
+            return {'running': self.running, 'folder': self.folder, 'total': self.total,
+                    'done': self.done, 'counts': dict(self.counts),
+                    'rows': [dict(r) for r in self.rows], 'seq': self.seq,
+                    'append': self.append,
+                    'recent': [e for e in self.events if e['seq'] > self.seq - 200],
+                    'elapsed': round(time.time() - self.started) if self.started else 0}
+
+    def emit(self, kind, **data):
+        with self.lock:
+            self.seq += 1
+            self.events.append({'seq': self.seq, 'type': kind, 'data': data})
+            if len(self.events) > 3000:
+                del self.events[:1000]
+
+    def since(self, seq):
+        with self.lock:
+            return [e for e in self.events if e['seq'] > seq]
+
+
+JOB = Job()
+LOCAL_OFF = {}          # 本地已有字幕：预览里校准过的累计偏移（按 srt 路径）
+
+
+def make_pool(sel=''):
+    """按「歌词源」构建歌词池。
+
+    ''   双源（网易云 + QQ，批量默认，快）
+    'qq' 只 QQ 音乐；'ne' 只网易云
+    'yt' 只 YouTube 字幕（要 yt-dlp + 能连 YouTube 的代理）
+    'all' 三源，含 YouTube（慢，手动选词用）
+    也接受候选条目的显示名（QQ音乐 / 网易云 / YouTube字幕），供「用这个词条重下」复用。
+    """
+    sel = (sel or '').strip().lower()
+    if sel in ('qq', 'qq音乐'):
+        return core.LyricsPool([('QQ音乐', core.QQMusic())])
+    if sel in ('ne', '网易云', 'netease'):
+        return core.LyricsPool([('网易云', core.NetEase())])
+    if sel in ('yt', 'youtube', 'youtube字幕'):
+        return core.LyricsPool([('YouTube字幕', core.YouTubeSubs())])
+    if sel in ('all', '全部', '三源'):
+        return core.LyricsPool([('网易云', core.NetEase()),
+                                ('QQ音乐', core.QQMusic()),
+                                ('YouTube字幕', core.YouTubeSubs())])
+    return core.LyricsPool()
+
+
+# ---------------- 预览（流式，不落任何文件） ----------------
+# 浏览器放不了 AVI/MKV/TS 这些封装：让 ffmpeg 边读边转成 fMP4 直接推给浏览器，
+# 全程走管道，容器里和 MV 库里都不产生任何文件。
+INLINE_EXT = ('.mp4', '.m4v', '.webm', '.mov')     # 浏览器一般能直接解码
+STREAM_SEM = threading.Semaphore(3)                # 同时最多 3 路预览
+PROBE = {}                                         # (path,size,mtime) -> 探测结果
+PROBE_LOCK = threading.Lock()
+
+
+def _probe_media(exe, path):
+    """一次 `ffmpeg -i` 读出时长 / 编码 / 像素格式 / 分辨率。
+
+    只扫文件头，不读全片，几百 MB 的 TS 也是毫秒级。
+    """
+    info = {'dur': 0.0, 'vcodec': '', 'acodec': '', 'pix': '', 'h': 0}
+    try:
+        p = subprocess.run([exe, '-hide_banner', '-nostdin', '-i', path],
+                           capture_output=True, timeout=60,
+                           creationflags=getattr(core, 'NO_WINDOW', 0))
+        s = (p.stderr or b'').decode('utf-8', 'ignore')
+        m = re.search(r'Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)', s)
+        if m:
+            info['dur'] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+        line = next((x for x in s.splitlines() if ' Video: ' in x), '')
+        m = re.search(r'Video:\s*([a-zA-Z0-9_\-]+)', line)
+        if m:
+            info['vcodec'] = m.group(1).lower()
+        m = re.search(r'(\d{2,5})x(\d{2,5})', line)
+        if m:
+            info['h'] = int(m.group(2))
+        m = re.search(r',\s*(yuv[a-z0-9]*|nv12|nv16|p0?10[a-z0-9]*|p0?12[a-z0-9]*|rgb[a-z0-9]*)', line)
+        if m:
+            info['pix'] = m.group(1).lower()
+        m = re.search(r'Audio:\s*([a-zA-Z0-9_\-]+)', s)
+        if m:
+            info['acodec'] = m.group(1).lower()
+    except Exception:
+        pass
+    return info
+
+
+# 浏览器能直接解的视频编码 / 音频编码
+VC_COPY = {'h264', 'vp9', 'av1'}
+AC_COPY = {'aac', 'mp3'}
+
+
+def _pick_mode(info, tag=''):
+    """copy = 只换外壳（解封装）；encode = 必须重新编码。"""
+    if tag == 'enc':
+        return 'encode'
+    v = info.get('vcodec') or ''
+    pix = info.get('pix') or ''
+    if v in ('hevc', 'h265'):
+        # 装了 HEVC 扩展的 Edge / 支持硬解的机器能直接播
+        return 'copy'
+    if v in VC_COPY:
+        if v == 'h264' and any(k in pix for k in ('422', '444', '10', '12')):
+            return 'encode'          # 10bit / 4:2:2 这类浏览器解不了
+        return 'copy'
+    return 'encode'
+
+
+def _cleanup_legacy_cache():
+    """v2.8 及以前会在临时目录缓存预览 MP4；v2.9 起不落盘，启动时顺手清掉旧缓存。"""
+    d = os.environ.get('MVS_PREVIEW_DIR') or os.path.join(tempfile.gettempdir(), 'mvpreview')
+    try:
+        for name in os.listdir(d):
+            if name.endswith(('.mp4', '.json', '.part')):
+                try:
+                    os.remove(os.path.join(d, name))
+                except OSError:
+                    pass
+        os.rmdir(d)
+    except OSError:
+        pass
+
+
+_cleanup_legacy_cache()
+
+
+def probe_media(path):
+    """带内存缓存的文件头探测（不落地任何东西）。"""
+    try:
+        st = os.stat(path)
+        key = (path, st.st_size, int(st.st_mtime))
+    except OSError:
+        key = (path, 0, 0)
+    with PROBE_LOCK:
+        hit = PROBE.get(key)
+    if hit:
+        return hit
+    exe = core.ffmpeg_exe()
+    info = _probe_media(exe, path) if exe else {'dur': 0.0, 'vcodec': '',
+                                               'acodec': '', 'pix': '', 'h': 0}
+    with PROBE_LOCK:
+        if len(PROBE) > 800:
+            PROBE.clear()
+        PROBE[key] = info
+    return info
+
+
+def stream_cmd(exe, path, info, mode, start=0.0):
+    """拼「直接推流」的 ffmpeg 命令：fMP4 碎片化输出到 stdout。"""
+    cmd = [exe, '-hide_banner', '-nostdin', '-v', 'error', '-i', path]
+    if start and start > 0.05:
+        # 输出侧 seek：从指定时间精确开流，时间戳重新从 0 算
+        cmd += ['-ss', f'{start:.3f}']
+    cmd += ['-map', '0:v:0?', '-map', '0:a:0?']
+    if mode == 'copy':
+        cmd += ['-c:v', 'copy']
+        if info['acodec'] and info['acodec'] not in AC_COPY:
+            cmd += ['-c:a', 'aac', '-b:a', '160k', '-ac', '2']
+        if info['vcodec'] in ('hevc', 'h265'):
+            cmd += ['-tag:v', 'hvc1']
+    else:
+        h = info['h'] or 0
+        preset = 'ultrafast' if h >= 1440 else 'veryfast'
+        w = 960 if h > 800 else 1280
+        cmd += ['-c:v', 'libx264', '-preset', preset, '-crf', '24',
+                '-vf', f"scale='min({w},iw)':-2",
+                '-c:a', 'aac', '-b:a', '160k', '-ac', '2']
+    cmd += ['-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+            '-f', 'mp4', 'pipe:1']
+    return cmd
+
+
+def blank_row(path):
+    """重新下载时先占个位，让表格里能看到「排队中」。"""
+    base = os.path.splitext(path)[0]
+    return {'file': path, 'srt': base + '.srt', 'artist': '', 'title': '', 'song': '',
+            'score': 0, 'status': 'run', 'msg': '排队中…', 'offset': 0.0, 'basis': '',
+            'has_trans': False, 'song_dur': 0, 'video_dur': 0, 'src': '',
+            'lang': '', 'mt': False}
+
+
+def _recount():
+    """按 rows 重算四类计数（重新下载会原地替换行，增减都要跟着变）。"""
+    c = {'ok': 0, 'maybe': 0, 'skip': 0, 'fail': 0}
+    for r in JOB.rows:
+        st = r.get('status')
+        if st in c:
+            c[st] += 1
+    JOB.counts = c
+
+
+def add_row(res):
+    with JOB.lock:
+        JOB.done += 1
+        old = JOB.by_file.get(res['file'])
+        if JOB.append and old is not None and res['file'] in JOB.index:
+            JOB.rows[JOB.index[res['file']]] = res          # 原地替换，不打乱顺序
+        else:
+            JOB.index[res['file']] = len(JOB.rows)
+            JOB.rows.append(res)
+        JOB.by_file[res['file']] = res
+        _recount()
+    JOB.emit('result', row=res,
+             done=JOB.done, total=JOB.total, counts=dict(JOB.counts))
+
+
+def patch_row(res):
+    """手动选词重下后原地更新一行（不算进度，只推 update）。"""
+    with JOB.lock:
+        if JOB.by_file.get(res['file']) is not None and res['file'] in JOB.index:
+            JOB.rows[JOB.index[res['file']]] = res
+        else:
+            JOB.index[res['file']] = len(JOB.rows)
+            JOB.rows.append(res)
+        JOB.by_file[res['file']] = res
+        _recount()
+    JOB.emit('update', row=res, counts=dict(JOB.counts))
+
+
+def run_job(folder, files, opt):
+    ne = make_pool(getattr(opt, 'source', ''))
+    if hasattr(core, 'reset_mt'):
+        core.reset_mt()
+
+    def work(path):
+        if JOB.stop.is_set():
+            with JOB.lock:
+                JOB.queue.discard(path)
+            return None
+        with JOB.lock:
+            JOB.active.add(path)
+        try:
+            r = core.process_one(
+                path, ne, opt, dry=opt.dry,
+                report=lambda stage, info, p=path: JOB.emit(
+                    'stage', file=p, stage=stage, info=info))
+        except Exception as e:
+            r = {'file': path, 'srt': '', 'artist': '', 'title': '', 'song': '',
+                 'score': 0, 'status': 'fail', 'msg': f'异常：{e}',
+                 'offset': 0, 'basis': ''}
+        finally:
+            with JOB.lock:
+                JOB.active.discard(path)
+                JOB.queue.discard(path)
+        return r
+
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, WORKERS)) as ex:
+            for r in ex.map(work, files):
+                if r is None:
+                    break
+                add_row(r)
+    finally:
+        leftovers = []
+        with JOB.lock:
+            for row in JOB.rows:                       # 停掉后还挂着的「排队中」收尾
+                if row.get('status') == 'run':
+                    row['status'] = 'skip'
+                    row['msg'] = '本次未处理'
+                    leftovers.append(dict(row))
+            _recount()
+            JOB.running = False
+        for row in leftovers:
+            JOB.emit('update', row=row)
+        JOB.emit('done', stopped=JOB.stop.is_set(), done=JOB.done, total=JOB.total,
+                 counts=dict(JOB.counts))
+
+
+# ---------------- 工具 ----------------
+def safe_path(raw):
+    """只允许访问挂载根目录（Windows 下调试时放开）。"""
+    p = os.path.abspath(raw)
+    if os.name != 'nt':
+        root = os.path.abspath(ROOT)
+        if not (p == root or p.startswith(root + os.sep)):
+            return None
+    return p
+
+
+def srt_seconds(t):
+    t = (t or '').strip().replace(',', '.')
+    m = re.match(r'(\d+):(\d{1,2}):(\d{1,2}(?:\.\d+)?)', t)
+    if not m:
+        return 0.0
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+
+
+def local_srt(f):
+    """视频旁边已有的字幕文件（优先双语 .zh.srt），没有就返回空串。"""
+    base = os.path.splitext(f)[0]
+    for ext in ('.zh.srt', '.srt'):
+        p = base + ext
+        try:
+            if os.path.exists(p) and os.path.getsize(p) > 0:
+                return p
+        except OSError:
+            pass
+    return ''
+
+
+def srt_cues(text):
+    """SRT → [{s, e, t}]，给网页预览渲染字幕用。"""
+    out = []
+    for block in re.split(r'\r?\n\s*\r?\n', (text or '').strip()):
+        lines = [l for l in block.splitlines() if l.strip()]
+        if len(lines) < 2 or '-->' not in lines[1]:
+            continue
+        a, _, b = lines[1].partition('-->')
+        body = '\n'.join(lines[2:]).strip()
+        if not body:
+            continue
+        out.append({'s': round(srt_seconds(a), 3), 'e': round(srt_seconds(b), 3),
+                    't': body})
+    return out
+
+
+def lyric_pairs(lrc, tl='', limit=400):
+    """原文 + 译文按时间轴配对，给网页里选词时预览用。"""
+    main = core.parse_lrc(lrc or '')
+    tr = core.parse_lrc(tl or '') if tl else []
+    used = set()
+    out = []
+    for t, s in main[:limit]:
+        z = ''
+        if tr:
+            best, bi = 9.9, -1
+            for k, (tt, _ss) in enumerate(tr):
+                if k in used:
+                    continue
+                d = abs(tt - t)
+                if d < best:
+                    best, bi = d, k
+            if bi >= 0 and best <= 0.9:
+                used.add(bi)
+                z = tr[bi][1]
+        out.append({'t': round(t, 2), 'o': s, 'z': z})
+    return out
+
+
+def dir_listing(path):
+    items = []
+    try:
+        for name in sorted(os.listdir(path), key=lambda x: x.lower()):
+            if name.startswith('.'):
+                continue
+            full = os.path.join(path, name)
+            if os.path.isdir(full):
+                try:
+                    nvid = sum(1 for f in os.listdir(full)
+                               if f.lower().endswith(core.VIDEO_EXT))
+                except OSError:
+                    nvid = 0
+                items.append({'name': name, 'path': full, 'type': 'dir', 'videos': nvid})
+            elif name.lower().endswith(core.VIDEO_EXT):
+                items.append({'name': name, 'path': full, 'type': 'file',
+                               'size': os.path.getsize(full)})
+    except OSError as e:
+        return {'error': str(e), 'items': []}
+    return {'path': path, 'parent': os.path.dirname(path), 'items': items}
+
+
+# ---------------- HTTP ----------------
+class Handler(BaseHTTPRequestHandler):
+    server_version = 'MVLyrics/' + VERSION
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, fmt, *args):
+        pass                                   # 不刷屏，容器日志留给错误
+
+    # --- 输出helpers ---
+    def _json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _text(self, text, code=200, ctype='text/plain; charset=utf-8', extra=None):
+        body = text.encode('utf-8') if isinstance(text, str) else text
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    # --- 路由 ---
+    def do_HEAD(self):
+        u = urlparse(self.path)
+        if u.path == '/api/video':
+            return self._video(parse_qs(u.query))
+        self.send_response(405)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        path = u.path
+
+        if path in ('/', '/index.html'):
+            with open(os.path.join(HERE, 'index.html'), 'r', encoding='utf-8') as f:
+                return self._text(f.read(), ctype='text/html; charset=utf-8')
+
+        if path == '/api/state':
+            st = JOB.snapshot()
+            st['root'] = ROOT
+            st['version'] = VERSION
+            st['proxy'] = core.PROXY
+            st['yt'] = core.ytdlp_info()
+            return self._json(st)
+
+        if path == '/api/config':
+            return self._json({'ok': True, 'proxy': core.PROXY,
+                               'proxy_env': bool(os.environ.get('MVS_PROXY'))})
+
+        if path == '/api/events':
+            return self._stream(int(q.get('since', ['0'])[0] or 0))
+
+        if path == '/api/stream':
+            return self._preview_stream(q)
+
+        if path == '/api/browse':
+            p = safe_path((q.get('path') or [ROOT])[0])
+            if not p or not os.path.isdir(p):
+                return self._json({'error': '目录不存在或不在允许范围', 'items': []}, 400)
+            return self._json(dir_listing(p))
+
+        if path == '/api/list':
+            p = safe_path((q.get('path') or [''])[0])
+            if not p or not os.path.isdir(p):
+                return self._json({'error': '目录不存在或不在允许范围'}, 400)
+            files = core.collect_videos(p, True)
+            rows = []
+            for f in files[:3000]:
+                artist, title = core.parse_media_name(f)
+                rows.append({'file': f, 'name': os.path.basename(f),
+                             'artist': artist, 'title': title,
+                             'srt': local_srt(f)})
+            return self._json({'ok': True, 'path': p, 'total': len(files), 'files': rows})
+
+        if path == '/api/srt':
+            f = safe_path((q.get('file') or [''])[0]) or ''
+            row = JOB.by_file.get(f)
+            srt = (row or {}).get('srt') or ''
+            if srt and os.path.exists(srt):
+                with open(srt, 'r', encoding='utf-8-sig', errors='ignore') as fh:
+                    return self._text(fh.read()[:20000])
+            return self._text('（还没有生成字幕）')
+
+        if path == '/api/cues':
+            # 必须过 safe_path：下面会用它拼出字幕路径并读文件，
+            # 不校验就能读容器里任意 .srt / .zh.srt。
+            f = safe_path((q.get('file') or [''])[0]) or ''
+            row = JOB.by_file.get(f)
+            srt = (row or {}).get('srt') or ''
+            hit_row = bool(srt and os.path.exists(srt))
+            if not hit_row:
+                # 任务里没有这个文件的结果，就看视频旁边有没有现成的字幕
+                srt = local_srt(f)
+                hit_row = bool(srt)
+            if not hit_row:
+                return self._json({'cues': [], 'error': '还没有字幕（预览时可直接「重下歌词」）'})
+            with open(srt, 'r', encoding='utf-8-sig', errors='ignore') as fh:
+                cues = srt_cues(fh.read())
+            if not cues:
+                return self._json({'cues': [], 'error': '字幕文件是空的或格式不对'})
+            local = not (row and (row.get('srt') == srt))
+            off = LOCAL_OFF.get(srt, 0) if local else (row or {}).get('offset', 0)
+            return self._json({'cues': cues, 'offset': off,
+                               'src': (row or {}).get('src', '') if not local else '本地字幕',
+                               'local': local, 'path': srt})
+
+        if path == '/api/video':
+            return self._video(q)
+
+        if path == '/api/export':
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(core.CSV_HEAD)
+            with JOB.lock:
+                rows = list(JOB.rows)
+            for r in rows:
+                w.writerow([r.get('status', ''), f"{r.get('score', 0):.0f}", r.get('offset', 0),
+                            r.get('basis', ''), r.get('file', ''), r.get('artist', ''),
+                            r.get('title', ''), r.get('song', ''), r.get('msg', '')])
+            data = '\ufeff' + buf.getvalue()
+            return self._text(data, ctype='text/csv; charset=utf-8',
+                              extra={'Content-Disposition':
+                                     'attachment; filename="lyrics_report.csv"'})
+
+        return self._json({'error': 'not found'}, 404)
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        n = int(self.headers.get('Content-Length') or 0)
+        try:
+            body = json.loads(self.rfile.read(n) or b'{}')
+        except Exception:
+            body = {}
+
+        if u.path == '/api/start':
+            return self._start(body)
+        if u.path == '/api/config':
+            return self._config(body)
+        if u.path == '/api/proxy_test':
+            return self._proxy_test(body)
+        if u.path == '/api/yt_probe':
+            return self._yt_probe(body)
+        if u.path == '/api/yt_test':
+            return self._yt_test(body)
+        if u.path == '/api/stop':
+            JOB.stop.set()
+            return self._json({'ok': True})
+        if u.path == '/api/accept':
+            return self._accept(body)
+        if u.path == '/api/shift':
+            return self._shift(body)
+        if u.path == '/api/offset':
+            return self._offset(body)
+        if u.path == '/api/search':
+            return self._search(body)
+        if u.path == '/api/song':
+            return self._song(body)
+        if u.path == '/api/pick':
+            return self._pick(body)
+        if u.path == '/api/prepare':
+            return self._prepare(body)
+        if u.path == '/api/clear':
+            with JOB.lock:
+                JOB.rows.clear()
+                JOB.by_file.clear()
+                JOB.index.clear()
+                JOB.events.clear()
+                # seq 不归零：SSE 客户端按 since 游标取事件，归零会让它一直收不到新事件
+                JOB.done = 0
+                JOB.total = 0
+                JOB.append = False
+                JOB.active = set()
+                JOB.queue = set()
+                JOB.counts = {'ok': 0, 'maybe': 0, 'skip': 0, 'fail': 0}
+            return self._json({'ok': True})
+        return self._json({'error': 'not found'}, 404)
+
+    # --- 业务 ---
+    def _start(self, body):
+        if JOB.running:
+            return self._json({'error': '已有任务在跑'}, 409)
+        redo = bool(body.get('redownload'))       # 重新下载：接着现有表格跑，强制覆盖
+        folder = safe_path((body.get('folder') or '').strip())
+        want = body.get('files') or []          # 直接指定要处理的视频（容器内绝对路径）
+        if want:
+            files, seen = [], set()
+            for x in want:
+                p = safe_path(str(x).strip())
+                if p and os.path.isfile(p) and p.lower().endswith(core.VIDEO_EXT) and p not in seen:
+                    seen.add(p)
+                    files.append(p)
+            if not files:
+                return self._json({'error': '指定的文件都不存在或不在挂载目录里'}, 400)
+            if not (body.get('folder') or '').strip():
+                folder = os.path.dirname(files[0])       # 重新下载不传目录时按文件推断
+        else:
+            if not folder or not os.path.isdir(folder):
+                return self._json({'error': '文件夹不存在（要挂载进容器才可见）'}, 400)
+            files = core.collect_videos(folder, True)
+        only = (body.get('only') or '').strip()
+        if only:
+            files = [f for f in files if only.lower() in os.path.basename(f).lower()]
+        if not files:
+            return self._json({'error': '该目录下没有视频文件'}, 400)
+
+        try:
+            goff = float(body.get('offset') or 0)
+        except (TypeError, ValueError):
+            goff = 0.0
+        opt = core.Options(
+            mode=body.get('mode') or 'bi', offset=goff,
+            auto_offset=bool(body.get('auto_offset', True)),
+            overwrite=True if redo else bool(body.get('overwrite')),
+            lang_suffix=bool(body.get('lang_suffix')),
+            skip_existing=False if redo else bool(body.get('skip_existing', True)),
+            use_duration=bool(body.get('use_duration', True)),
+            source_head=bool(body.get('source_head', True)),
+            mt=bool(body.get('mt', True)))
+        opt.dry = False if redo else bool(body.get('dry'))
+        opt.source = (body.get('source') or '').strip().lower()   # ''/qq/ne
+
+        with JOB.lock:
+            append = bool(redo and JOB.rows)
+            pending = []
+            JOB.running = True
+            JOB.stop.clear()
+            JOB.folder = folder
+            JOB.total = len(files)
+            JOB.done = 0
+            JOB.append = append
+            JOB.active = set()
+            JOB.queue = set(files)          # 选词时据此判断「这条还在队列里」
+            if append:
+                for p in files:                 # 选中行先标成排队中，表格里能看出在重跑哪些
+                    row = JOB.by_file.get(p)
+                    if row is None:
+                        row = blank_row(p)
+                        JOB.index[p] = len(JOB.rows)
+                        JOB.rows.append(row)
+                        JOB.by_file[p] = row
+                    row.update(status='run', msg='排队中…', score=0, song='', src='',
+                               has_trans=False, basis='', offset=0.0, mt=False, lang='')
+                    pending.append(dict(row))
+                _recount()
+            else:
+                JOB.rows = []
+                JOB.by_file = {}
+                JOB.index = {}
+                JOB.counts = {'ok': 0, 'maybe': 0, 'skip': 0, 'fail': 0}
+            JOB.events = []
+            JOB.started = time.time()
+        JOB.emit('begin', folder=folder, total=len(files), dry=opt.dry, append=append,
+                 counts=dict(JOB.counts))
+        for row in pending:
+            JOB.emit('update', row=row)
+        JOB.thread = threading.Thread(target=run_job, args=(folder, files, opt), daemon=True)
+        JOB.thread.start()
+        return self._json({'ok': True, 'total': len(files), 'folder': folder,
+                           'append': append})
+
+    def _config(self, body):
+        if 'proxy' not in body:
+            return self._json({'ok': False, 'error': '缺少 proxy 字段'}, 400)
+        val = core.set_proxy(body.get('proxy'))
+        CFG['proxy'] = val
+        try:
+            save_cfg(CFG)
+        except Exception as e:
+            return self._json({'ok': False, 'error': f'保存失败：{e}', 'proxy': val}, 500)
+        return self._json({'ok': True, 'proxy': val})
+
+    def _proxy_test(self, body):
+        raw = (body.get('proxy') or '').strip().rstrip('/')
+        if raw and '://' not in raw:
+            raw = 'http://' + raw
+        px = {'http': raw, 'https': raw} if raw else None
+        urls = None
+        if body.get('url'):
+            # 诊断用：一次探多个地址，名字取主机名，方便看是「域名被切」还是「全都通」
+            urls = []
+            for u in (body.get('url') or '').split(','):
+                u = u.strip()
+                if u:
+                    urls.append((re.sub(r'^https?://', '', u).split('/')[0][:24], u))
+        return self._json({'ok': True, 'proxy': raw, 'result': probe(px, urls)})
+
+    def _yt_probe(self, body):
+        """诊断：列出某视频的字幕轨（人工/自动/自动翻译）。"""
+        vid = (body.get('id') or '').strip()
+        if not vid:
+            return self._json({'error': '缺少 id'}, 400)
+        yt = core.YouTubeSubs(proxy=body.get('proxy'))
+        meta = yt.subs_meta(vid)
+        out = {'ok': bool(meta), 'meta': meta, 'err': core.YT_ERR[0]}
+        if body.get('full'):
+            t0 = time.time()
+            lrc, tl = yt.lyric(vid)
+            out.update(dbg=yt.dbg, secs=round(time.time() - t0, 1),
+                       lines=len(core.parse_lrc(lrc)), zh=bool(tl),
+                       lang=core.lyric_lang(lrc),
+                       sample=[s for _t, s in core.parse_lrc(lrc)[:3]])
+        return self._json(out)
+
+    def _yt_test(self, body):
+        """诊断：跑一次 yt-dlp，把版本/能否搜到/真实报错直接回给网页。"""
+        kw = (body.get('keyword') or 'test').strip() or 'test'
+        info = core.ytdlp_info(refresh=True)
+        out = {'ok': True, 'yt': info, 'proxy': core.PROXY,
+               'keyword': kw, 'results': 0, 'err': '', 'secs': 0}
+        if not info.get('ready'):
+            out.update(ok=False, err=info.get('err') or 'yt-dlp 不可用')
+            return self._json(out)
+        # 允许临时指定出口试连通性（socks5:// 也支持）：只传给这个实例，不动全局设置
+        px = body.get('proxy')
+        if px is not None:
+            out['proxy'] = (px or '').strip().rstrip('/')
+        t = time.time()
+        try:
+            rows = core.YouTubeSubs(proxy=px).search(kw, 3)
+        except Exception as e:
+            rows, out['err'] = [], f'{type(e).__name__}: {e}'[:200]
+        out.update(results=len(rows), secs=round(time.time() - t, 1),
+                   err=out['err'] or core.YT_ERR[0],
+                   sample=[r.get('name') for r in rows[:3]])
+        return self._json(out)
+
+    def _accept(self, body):
+        """人工确认：把待复核 / 失败的一行直接标成成功，不再重下。
+
+        undo=True 时还原成确认前的状态。只动内存里的行，不碰字幕文件。
+        """
+        files = body.get('files')
+        if not files:
+            one = (body.get('file') or '').strip()
+            files = [one] if one else []
+        files = [safe_path(str(x).strip()) for x in files]
+        files = [f for f in files if f]
+        if not files:
+            return self._json({'error': '缺少文件'}, 400)
+        undo = bool(body.get('undo'))
+        out, err = [], None
+        with JOB.lock:
+            for f in files:
+                row = JOB.by_file.get(f)
+                name = os.path.basename(f)
+                if not row:
+                    err = f'没有这条记录：{name}'
+                    break
+                if undo:
+                    prev = row.get('prev_status')
+                    if not row.get('accepted') or not prev:
+                        err = f'{name} 不是人工确认过的'
+                        break
+                    row['status'] = prev
+                    row['accepted'] = False
+                    row['prev_status'] = ''
+                    row['msg'] = row.get('prev_msg') or ''
+                    row['prev_msg'] = ''
+                else:
+                    st = row.get('status')
+                    if st == 'run':
+                        err = f'{name} 还在处理中'
+                        break
+                    if st == 'ok' and not row.get('accepted'):
+                        continue                       # 本来就是成功，不用确认
+                    srt = row.get('srt')
+                    if not srt or not os.path.exists(srt):
+                        err = f'{name} 还没有字幕可确认，先重下'
+                        break
+                    row['prev_status'] = st or 'maybe'
+                    row['prev_msg'] = row.get('msg') or ''
+                    row['status'] = 'ok'
+                    row['accepted'] = True
+                    row['msg'] = '人工确认通过'
+                out.append(dict(row))
+            _recount()
+            counts = dict(JOB.counts)
+        if err and not out:
+            return self._json({'error': err}, 400)
+        for r in out:
+            JOB.emit('update', row=r, counts=counts)
+        return self._json({'ok': True, 'rows': out, 'counts': counts, 'error': err})
+
+    def _shift(self, body):
+        f = (body.get('file') or '').strip()
+        try:
+            delta = float(body.get('delta') or 0)
+        except (TypeError, ValueError):
+            delta = 0.0
+        row = JOB.by_file.get(f)
+        if not row:
+            return self._json({'error': '没有这条记录'}, 400)
+        srt = row.get('srt')
+        if not srt or not os.path.exists(srt):
+            return self._json({'error': '该文件还没有 .srt'}, 400)
+        try:
+            core.shift_srt_file(srt, delta)
+        except Exception as e:
+            return self._json({'error': f'调整失败：{e}'}, 500)
+        row['offset'] = round(float(row.get('offset') or 0) + delta, 2)
+        row['basis'] = '手动调整'
+        JOB.emit('update', row=row)
+        return self._json({'ok': True, 'offset': row['offset']})
+
+    def _offset(self, body):
+        """按绝对偏移重设字幕时间轴（网页拖动校准用）。"""
+        f = safe_path((body.get('file') or '').strip())
+        row = JOB.by_file.get(f) if f else None
+        try:
+            target = float(body.get('offset'))
+        except (TypeError, ValueError):
+            return self._json({'error': 'offset 无效'}, 400)
+        srt = (row or {}).get('srt')
+        local = False
+        if not srt or not os.path.exists(srt):
+            # 不是在任务里跑出来的文件：直接用视频旁边已有的字幕
+            srt = local_srt(f) if f else ''
+            local = bool(srt)
+            if not srt:
+                return self._json({'error': '该文件还没有 .srt'}, 400)
+        base = LOCAL_OFF.get(srt, 0.0) if local else float((row or {}).get('offset') or 0)
+        delta = round(target - base, 2)
+        if abs(delta) >= 0.01:
+            try:
+                core.shift_srt_file(srt, delta)
+            except Exception as e:
+                return self._json({'error': f'调整失败：{e}'}, 500)
+        if local:
+            LOCAL_OFF[srt] = round(target, 2)
+            return self._json({'ok': True, 'offset': LOCAL_OFF[srt], 'delta': delta,
+                               'local': True})
+        row['offset'] = round(target, 2)
+        row['basis'] = '手动校准'
+        JOB.emit('update', row=row)
+        return self._json({'ok': True, 'offset': row['offset'], 'delta': delta})
+
+    def _search(self, body):
+        """手动选词：按关键词 + 指定源搜一批候选，不过滤低分，交给用户挑。"""
+        f = safe_path((body.get('file') or '').strip())
+        if not f or not os.path.isfile(f):
+            return self._json({'error': '文件不存在或不在挂载目录里'}, 400)
+        row = JOB.by_file.get(f) or {}
+        artist, title = core.parse_media_name(f)
+        kw = (body.get('keyword') or '').strip()
+        if not kw:
+            kw = f'{artist} {title}'.strip() or title
+        if not kw:
+            return self._json({'error': '文件名解析不出歌名，请自己填关键词'}, 400)
+        src = (body.get('source') or '').strip().lower()
+        vdur = row.get('video_dur') or None
+        try:
+            cands = core.search_candidates(make_pool(src), kw, artist, title, vdur, limit=20)
+        except Exception as e:
+            return self._json({'error': f'搜索失败：{e}'}, 500)
+        warn = ''
+        if (not cands and src in ('yt', 'youtube', 'youtube字幕', 'all', '全部')):
+            info = core.ytdlp_info()
+            warn = (core.YT_ERR[0] or info.get('err')
+                    or 'YouTube 没返回结果（先确认代理能连上 YouTube）')
+        return self._json({'ok': True, 'keyword': kw, 'artist': artist, 'title': title,
+                           'video_dur': vdur or 0, 'results': cands, 'warn': warn})
+
+    def _song(self, body):
+        """取某个词条的歌词内容（预览，不写文件）。"""
+        s = body.get('song') or {}
+        if not s.get('id'):
+            return self._json({'error': '缺少歌曲 id'}, 400)
+        song = {'id': s.get('id')}
+        if s.get('src'):
+            song['src'] = s['src']            # 没写源就按池子顺序试
+        try:
+            lrc, tl = make_pool(s.get('src') or '').lyric(song)
+        except Exception as e:
+            return self._json({'error': f'取词失败：{e}'}, 500)
+        if not (lrc or '').strip():
+            return self._json({'error': '这个条目没有提供歌词（多半是纯音乐/无版权）'}, 200)
+        ok, why = core.lyric_quality(lrc, tl)
+        lang = core.lyric_lang(lrc)
+        return self._json({'ok': True, 'count': len(core.parse_lrc(lrc)),
+                           'has_zh': bool(tl) and core.is_zh_trans(tl),
+                           'lang': lang, 'lang_name': core.LANG_NAME.get(lang, lang or ''),
+                           'usable': ok, 'quality': why or '',
+                           'lines': lyric_pairs(lrc, tl)})
+
+    def _pick(self, body):
+        """用户选定的词条 → 直接生成并覆盖这一个字幕文件。"""
+        f = safe_path((body.get('file') or '').strip())
+        if not f or not os.path.isfile(f):
+            return self._json({'error': '文件不存在或不在挂载目录里'}, 400)
+        # 只挡住「这一个文件」正在跑/还在队列里的情况：其它文件照常可以让用户改，
+        # 否则任务一跑起来（可能几分钟）整个选词功能就不能用了。
+        with JOB.lock:
+            busy = f in JOB.active
+            queued = f in JOB.queue
+        if busy or queued:
+            return self._json({'error': '这个文件正在这一轮任务里（处理中或排队中），'
+                                        '等它跑完再保存；急的话先点「停止」'}, 409)
+        s = body.get('song') or {}
+        if not s.get('id'):
+            return self._json({'error': '缺少歌曲信息'}, 400)
+        try:
+            goff = float(body.get('offset') or 0)
+        except (TypeError, ValueError):
+            goff = 0.0
+        opt = core.Options(
+            mode=body.get('mode') or 'bi', offset=goff,
+            auto_offset=bool(body.get('auto_offset', True)),
+            overwrite=True, lang_suffix=bool(body.get('lang_suffix')),
+            # 手动选词也要做片头分析：以前写死 use_duration=False，
+            # 导致「按片头偏移」勾了也不生效，重下的字幕偏移永远是 0。
+            skip_existing=False, use_duration=bool(body.get('use_duration', True)),
+            source_head=bool(body.get('source_head', True)),
+            mt=bool(body.get('mt', True)))
+        opt.dry = False
+        opt.pick = {'id': s.get('id'), 'src': s.get('src') or '',
+                    'name': s.get('name') or '', 'artists': s.get('artists') or [],
+                    'album': s.get('album') or '', 'duration': s.get('duration') or 0,
+                    'yt': bool(s.get('yt')) or 'youtube' in (s.get('src') or '').lower()}
+        try:
+            res = core.process_one(
+                f, make_pool(opt.pick.get('src') or ''), opt, dry=False,
+                report=lambda stage, info, p=f: JOB.emit('stage', file=p,
+                                                         stage=stage, info=info))
+        except Exception as e:
+            return self._json({'error': f'处理失败：{e}'}, 500)
+        if res.get('status') == 'fail':
+            return self._json({'ok': False, 'error': res.get('msg') or '生成失败'})
+        old = JOB.by_file.get(f) or {}
+        res['video_dur'] = res.get('video_dur') or old.get('video_dur') or 0
+        patch_row(res)
+        return self._json({'ok': True, 'row': res})
+
+    def _prepare(self, body):
+        """只回报「怎么放」和时长，不生成任何文件。"""
+        f = safe_path((body.get('file') or '').strip())
+        if not f or not os.path.isfile(f) or not f.lower().endswith(core.VIDEO_EXT):
+            return self._json({'error': '视频不存在或不在挂载目录里'}, 400)
+        want_enc = (body.get('mode') or '').lower() == 'encode'
+        if f.lower().endswith(INLINE_EXT) and not want_enc:
+            return self._json({'ok': True, 'inline': True})
+        info = probe_media(f)
+        mode = 'encode' if want_enc else _pick_mode(info)
+        return self._json({'ok': True, 'inline': False, 'mode': mode,
+                           'dur': round(info['dur'] or 0, 2),
+                           'vcodec': info['vcodec'], 'acodec': info['acodec']})
+
+    def _preview_stream(self, q):
+        """把 AVI/MKV/TS 边解封装/转码边推给浏览器；不落地任何文件。"""
+        f = safe_path((q.get('file') or [''])[0])
+        if not f or not os.path.isfile(f) or not f.lower().endswith(core.VIDEO_EXT):
+            return self._json({'error': '视频不存在'}, 404)
+        exe = core.ffmpeg_exe()
+        if not exe:
+            return self._json({'error': '容器里没有 ffmpeg（imageio-ffmpeg 没装）'}, 500)
+        try:
+            start = max(0.0, float((q.get('start') or ['0'])[0] or 0))
+        except (TypeError, ValueError):
+            start = 0.0
+        want = (q.get('mode') or [''])[0].lower()
+        info = probe_media(f)
+        mode = 'encode' if want == 'encode' else _pick_mode(info)
+        if not STREAM_SEM.acquire(blocking=False):
+            return self._json({'error': '同时在预览的视频太多了，关掉一个再试'}, 429)
+        p = None
+        try:
+            p = subprocess.Popen(stream_cmd(exe, f, info, mode, start),
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 creationflags=getattr(core, 'NO_WINDOW', 0))
+            self.send_response(200)
+            self.send_header('Content-Type', 'video/mp4')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+            while True:
+                buf = p.stdout.read(65536)
+                if not buf:
+                    break
+                self.wfile.write(b'%x\r\n' % len(buf) + buf + b'\r\n')
+                self.wfile.flush()
+            self.wfile.write(b'0\r\n\r\n')
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True        # 用户拖进度/关窗，正常
+        except Exception:
+            self.close_connection = True
+        finally:
+            if p is not None:
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+            STREAM_SEM.release()
+
+    def _video(self, q):
+        """MP4/MOV/WebM 直读（带 Range，能拖进度条）。"""
+        f = safe_path((q.get('file') or [''])[0])
+        if not f or not os.path.isfile(f) or not f.lower().endswith(core.VIDEO_EXT):
+            return self._json({'error': '视频不存在'}, 404)
+        return self._send_media(f, mimetypes.guess_type(f)[0] or 'application/octet-stream')
+
+    def _send_media(self, f, ctype):
+        """直读原片。带 ETag/Last-Modified，让浏览器自己缓存已下载的片段。"""
+        try:
+            st = os.stat(f)
+        except OSError:
+            return self._json({'error': '视频不存在'}, 404)
+        size = st.st_size
+        etag = '"%x-%x"' % (int(st.st_mtime), size)
+        lastmod = self.date_time_string(int(st.st_mtime))
+        inm = self.headers.get('If-None-Match')
+        if inm and etag in inm:
+            self.send_response(304)
+            self.send_header('ETag', etag)
+            self.send_header('Cache-Control', 'private, max-age=7200')
+            self.end_headers()
+            return
+        start, end, code = 0, size - 1, 200
+        m = re.match(r'bytes=(\d*)-(\d*)', self.headers.get('Range') or '')
+        if m:
+            a, b = m.group(1), m.group(2)
+            if a:
+                start = int(a)
+                end = int(b) if b else size - 1
+            elif b:
+                start = max(0, size - int(b))
+            end = min(end, size - 1)
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header('Content-Range', f'bytes */{size}')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+            code = 206
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('ETag', etag)
+        self.send_header('Last-Modified', lastmod)
+        self.send_header('Cache-Control', 'private, max-age=7200')
+        self.send_header('Content-Length', str(end - start + 1))
+        if code == 206:
+            self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+        self.end_headers()
+        if self.command == 'HEAD':
+            return
+        try:
+            with open(f, 'rb') as fh:
+                fh.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = fh.read(min(262144, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    # --- SSE ---
+    def _stream(self, since):
+        # 断线重连时浏览器会带 Last-Event-ID，用它续上，避免重复刷日志
+        last_id = self.headers.get('Last-Event-ID')
+        if last_id and last_id.isdigit():
+            since = max(since, int(last_id))
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+        self.send_header('Cache-Control', 'no-cache')
+        self.send_header('X-Accel-Buffering', 'no')
+        self.end_headers()
+        last = since
+        idle = 0
+        try:
+            while True:
+                evs = JOB.since(last)
+                if evs:
+                    idle = 0
+                    for e in evs:
+                        last = e['seq']
+                        payload = json.dumps(e, ensure_ascii=False)
+                        self.wfile.write(f'id: {e["seq"]}\ndata: {payload}\n\n'.encode('utf-8'))
+                    self.wfile.flush()
+                else:
+                    idle += 1
+                    if idle % 30 == 0:                      # 每 15 秒发个心跳
+                        self.wfile.write(b': ping\n\n')
+                        self.wfile.flush()
+                time.sleep(0.5)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        import sys
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return                                 # 浏览器关页面就断流，属正常
+        super().handle_error(request, client_address)
+
+
+def main():
+    os.makedirs(ROOT, exist_ok=True) if os.name != 'nt' else None
+    srv = Server(('0.0.0.0', PORT), Handler)
+    print(f'MV 歌词字幕 Web 版 v{VERSION}  http://0.0.0.0:{PORT}  根目录 {ROOT}', flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == '__main__':
+    main()

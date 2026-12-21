@@ -1,0 +1,18 @@
+services:
+  mvlyrics:
+    build: .
+    image: mvlyrics:4.5
+    container_name: mvlyrics
+    ports:
+      - "20213:20213"
+    volumes:
+      # 冒号左边改成你机器上的真实路径；右边 /mv 不要动（程序按这个找文件）
+      - /你的/MV目录:/mv
+      - /你的配置目录:/config
+    environment:
+      - TZ=Asia/Shanghai
+      - MVS_ROOT=/mv
+      # 这行别漏，否则设置写在容器内部，重建容器就丢了
+      - MVS_CONFIG=/config/settings.json
+      - MVS_WORKERS=3
+    restart: unless-stopped
