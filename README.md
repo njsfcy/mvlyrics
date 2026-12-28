@@ -19,14 +19,12 @@
 | 歌词字幕主界面 | 媒体库首页（最新 / 热门） |
 | --- | --- |
 | ![歌词字幕主界面](docs/screenshots/01-lyrics.jpg) | ![媒体库首页](docs/screenshots/02-library-home.jpg) |
-| **歌手墙** | **歌手页（玻璃卡片 + 简介 + 中文名）** |
-| ![歌手墙](docs/screenshots/03-artist-wall.jpg) | ![歌手页](docs/screenshots/04-artist-page.jpg) |
-| **MV 列表（封面 + 字幕标记）** | **全屏播放器（双语字幕）** |
-| ![MV 列表](docs/screenshots/05-artist-mvs.jpg) | ![全屏播放器](docs/screenshots/06-theater.jpg) |
+| **歌手页（玻璃卡片 + 简介 + 中文名）** | **全屏播放器（双语字幕）** |
+| ![歌手页](docs/screenshots/04-artist-page.jpg) | ![全屏播放器](docs/screenshots/06-theater.jpg) |
 
 <p align="center">
-  <img src="docs/screenshots/07-mobile-home.jpg" width="300" alt="手机端媒体库">
-  <br><sub>手机端媒体库</sub>
+  <img src="docs/screenshots/05-lyrics-adjust.jpg" width="820" alt="歌词调整">
+  <br><sub>歌词调整：整体偏移 / 对准选中句 / 保存到字幕</sub>
 </p>
 
 ## 它做什么
