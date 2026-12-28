@@ -986,11 +986,15 @@ class Handler(BaseHTTPRequestHandler):
             for it in load_libs():
                 item = dict(it)
                 try:
-                    item['artists'] = sum(
-                        1 for n in os.listdir(it['path'])
-                        if not n.startswith('.') and os.path.isdir(os.path.join(it['path'], n)))
+                    names = sorted(
+                        (n for n in os.listdir(it['path'])
+                         if not n.startswith('.') and os.path.isdir(os.path.join(it['path'], n))),
+                        key=lambda s: s.lower())
+                    item['artists'] = len(names)
+                    item['cover'] = names[0] if names else ''
                 except OSError:
                     item['artists'] = 0
+                    item['cover'] = ''
                     item['missing'] = True
                 libs.append(item)
             return self._json({'ok': True, 'libs': libs, 'root': ROOT})
