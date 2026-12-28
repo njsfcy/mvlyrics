@@ -662,25 +662,25 @@
   .lsec .lexp{margin-left:auto;min-height:30px;padding:0 12px;font-size:12px;border-radius:9px;flex:none}
   .lsec .lexp::before{display:none}
   .lsec .lexp:hover{background:rgba(255,255,255,.10)}
-  /* 首页：每个库一行标题「库名·最新  热门  查看全部」，最新/热门 正对下方各自列 */
-  .hrowsec{--ngap:4px;--hgap:20px;display:grid;
-        grid-template-columns:auto var(--ngap) minmax(0,1fr) var(--hgap) minmax(0,1fr);
-        align-items:start;margin-top:26px}
+  /* 首页：每个库一行标题「歌手Solo·最新  热门  查看全部」，两列卡片从最左铺满 */
+  .hrowsec{--hgap:20px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+        column-gap:var(--hgap);align-items:start;margin-top:26px}
   .hrowhead,.hbody{display:contents}
-  .hrowhead h3{grid-column:1;grid-row:1;align-self:baseline;min-width:0;margin:0;font-size:16.5px;font-weight:700;
-        letter-spacing:.2px;color:#eef2f9;white-space:nowrap;cursor:pointer}
+  .hrowhead .hlat{grid-column:1;grid-row:1;align-self:baseline;display:flex;align-items:baseline;
+        gap:4px;min-width:0;white-space:nowrap}
+  .hrowhead h3{min-width:0;margin:0;font-size:16.5px;font-weight:700;letter-spacing:.2px;color:#eef2f9;
+        white-space:nowrap;cursor:pointer}
   .hrowhead h3::after{content:"·";margin-left:5px;color:#7f8da3;font-weight:600}
   .hrowhead h3:hover{color:#fff}
   .hrowhead .hsub{align-self:baseline}
-  .hrowhead .hsub.lat{grid-column:3;grid-row:1}
-  .hrowhead .hsub.fan{grid-column:5;grid-row:1}
-  .hrowhead .hmore{grid-column:5;grid-row:1;justify-self:end;align-self:baseline;font-size:12.5px;font-weight:600;
+  .hrowhead .hsub.fan{grid-column:2;grid-row:1}
+  .hrowhead .hmore{grid-column:2;grid-row:1;justify-self:end;align-self:baseline;font-size:12.5px;font-weight:600;
         color:#8fa3c4;cursor:pointer;white-space:nowrap;letter-spacing:.3px}
   .hrowhead .hmore:hover{color:#bcd2ff}
-  .hcol.lat{grid-column:3;grid-row:2}
-  .hcol.fan{grid-column:5;grid-row:2}
-  .hrowsec.only-fan .hrowhead .hsub.fan{grid-column:3}
-  .hrowsec.only-fan .hcol.fan,.hrowsec.only-lat .hcol.lat{grid-column:3 / -1}
+  .hcol.lat{grid-column:1;grid-row:2}
+  .hcol.fan{grid-column:2;grid-row:2}
+  .hrowsec.only-fan .hrowhead .hsub.fan{display:none}
+  .hrowsec.only-fan .hcol.fan,.hrowsec.only-lat .hcol.lat{grid-column:1 / -1}
   .hscroll{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:12px;
         padding:4px 2px 10px;margin:0 -2px}
   .hcard{min-width:0;display:flex;flex-direction:column;gap:7px;cursor:pointer;
@@ -2497,7 +2497,10 @@ function renderLibHome(){
     more.textContent = '查看全部 ›';
     more.title = '查看全部';
     more.onclick = openAll;
-    head.append(h3, latHead, fanHead, more);
+    const hlat = document.createElement('div');
+    hlat.className = 'hlat';
+    hlat.append(h3, latHead);
+    head.append(hlat, fanHead, more);
     const colLat = document.createElement('div');
     colLat.className = 'hcol lat';
     colLat.innerHTML = '<div class="hscroll">' +
