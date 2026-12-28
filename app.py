@@ -15,6 +15,8 @@ import io
 import json
 import time
 import re
+import hashlib
+import unicodedata
 import mimetypes
 import tempfile
 import subprocess
@@ -23,7 +25,7 @@ import threading
 import importlib.util
 from importlib.machinery import SourceFileLoader
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs, unquote
+from urllib.parse import urlparse, parse_qs, unquote, quote
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,7 +39,7 @@ _spec = importlib.util.spec_from_loader('mvs_core', _loader)
 core = importlib.util.module_from_spec(_spec)
 _loader.exec_module(core)
 
-VERSION = '4.5'
+VERSION = '4.7'
 
 # ---------------- 配置（网页端可改） ----------------
 CFG_PATH = os.environ.get('MVS_CONFIG') or os.path.join(HERE, 'settings.json')
@@ -472,6 +474,380 @@ def dir_listing(path):
     return {'path': path, 'parent': os.path.dirname(path), 'items': items}
 
 
+# ---------------- 媒体库 ----------------
+# libraries.json: 用户把某些目录设成「媒体库」，里面的每个子目录当作一位歌手/乐队。
+LIB_PATH = os.environ.get('MVS_LIBS') or os.path.join(HERE, 'libraries.json')
+PHOTO_DIR = os.environ.get('MVS_PHOTOS') or os.path.join(HERE, 'photo_cache')
+PHOTO_INDEX = os.path.join(PHOTO_DIR, 'index.json')
+PHOTO_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+            '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36')
+_photo_glock = threading.RLock()
+_photo_nlocks = {}
+_photo_sem = threading.Semaphore(4)
+_photo_idx = None
+
+
+def load_libs():
+    try:
+        with open(LIB_PATH, 'r', encoding='utf-8') as f:
+            d = json.load(f)
+        libs = d.get('libs') if isinstance(d, dict) else None
+        return [x for x in (libs or []) if isinstance(x, dict) and x.get('path')]
+    except Exception:
+        return []
+
+
+def save_libs(libs):
+    tmp = LIB_PATH + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'libs': libs}, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, LIB_PATH)
+
+
+def lib_id(path):
+    return hashlib.md5(os.path.normpath(path).encode('utf-8')).hexdigest()[:8]
+
+
+def find_lib(lid):
+    return next((x for x in load_libs() if x.get('id') == lid), None)
+
+
+def count_videos(folder):
+    """目录下的视频数：先只数直属文件，没有再往里走一层（省得每次都深度遍历）。"""
+    n = sub = 0
+    try:
+        with os.scandir(folder) as it:
+            for e in it:
+                if e.name.startswith('.'):
+                    continue
+                try:
+                    if e.is_dir():
+                        sub += 1
+                    elif e.is_file() and e.name.lower().endswith(core.VIDEO_EXT):
+                        n += 1
+                except OSError:
+                    pass
+    except OSError:
+        return 0
+    if n == 0 and sub:
+        try:
+            for root, dirs, files in os.walk(folder):
+                dirs[:] = [d for d in dirs if not d.startswith('.')]
+                n += sum(1 for f in files if f.lower().endswith(core.VIDEO_EXT))
+        except OSError:
+            pass
+    return n
+
+
+def library_artists(lib):
+    """媒体库根目录下的每个子目录 = 一位歌手/乐队（按名字排序）。"""
+    out = []
+    base = lib['path']
+    try:
+        names = sorted(os.listdir(base), key=lambda s: s.lower())
+    except OSError:
+        return out
+    for name in names:
+        if name.startswith('.') or name.startswith('@'):
+            continue
+        full = os.path.join(base, name)
+        if not os.path.isdir(full):
+            continue
+        out.append({'name': name, 'videos': count_videos(full),
+                    'photo': '/api/photo?name=' + quote(name)})
+    return out
+
+
+# ---- 歌手照片：按文件夹名搜网易云，命中后缓存到 photo_cache/ ----
+
+def _norm_artist(x):
+    x = unicodedata.normalize('NFKC', x or '').lower()
+    return re.sub(r"[\s\(\)\[\]\.\-_&,，、·'\"~!?？]+", '', x)
+
+
+def _artist_variants(name):
+    """目录名常被文件系统改过（括号、下划线、空格），多试几种写法。"""
+    out = []
+
+    def add(s):
+        s = (s or '').strip()
+        if s and s not in out:
+            out.append(s)
+
+    add(name)
+    nob = re.sub(r'[\(（\[【].*?[\)）\]】]', '', name).strip()
+    add(nob)
+    add(re.sub(r'[\(（\)）\[\]【】]', '', name))
+    add(name.replace(' ', ''))
+    if '_' in nob:
+        for rep in (' ', '', '*'):
+            add(nob.replace('_', rep))
+    return out[:6]
+
+
+def _pick_artist(name, artists):
+    """按名字/别名匹配，返回 (歌手条目, 分数)。100=同名，80=包含，55=前缀近似。"""
+    n = _norm_artist(name)
+    best, best_sc = None, 0
+    for a in artists or []:
+        cands = [a.get('name') or ''] + list(a.get('alias') or [])
+        sc = 0
+        for c in cands:
+            k = _norm_artist(c)
+            if not k:
+                continue
+            if k == n:
+                sc = max(sc, 100)
+            elif len(k) >= 2 and (k in n or n in k):
+                sc = max(sc, 80)
+            elif len(k) >= 3 and len(n) >= 3 and k[:4] == n[:4]:
+                sc = max(sc, 55)
+        if sc > best_sc:
+            best, best_sc = a, sc
+    return best, best_sc
+
+
+def _fetch_artist_photo(name):
+    """搜网易云歌手并下载头像；返回 (图片字节, 歌手名) 或 (None, '')。"""
+    try:
+        import requests
+        s = requests.Session()
+        s.headers.update({'User-Agent': PHOTO_UA, 'Referer': 'https://music.163.com/'})
+        px = core.proxies() if hasattr(core, 'proxies') else None
+        if px:
+            s.proxies.update(px)
+        chosen, best = None, 0
+        for q in _artist_variants(name):
+            try:
+                r = s.get('https://music.163.com/api/cloudsearch/pc',
+                          params={'s': q, 'type': 100, 'limit': 8, 'offset': 0}, timeout=8)
+                arts = ((r.json().get('result') or {}).get('artists') or [])
+            except Exception:
+                arts = []
+            a, sc = _pick_artist(name, arts)
+            if sc > best:
+                chosen, best = a, sc
+            if best >= 80:
+                break
+        if not chosen or best < 55 or not chosen.get('picUrl'):
+            return None, ''
+        pic = chosen['picUrl']
+        url = pic + ('&' if '?' in pic else '?') + 'param=420y420'
+        r = s.get(url, timeout=12)
+        if (r.status_code == 200 and len(r.content) > 1500 and
+                (r.headers.get('content-type') or '').startswith('image')):
+            return r.content, chosen.get('name') or ''
+    except Exception:
+        pass
+    return None, ''
+
+
+def _photo_index():
+    global _photo_idx
+    with _photo_glock:
+        if _photo_idx is None:
+            try:
+                with open(PHOTO_INDEX, 'r', encoding='utf-8') as f:
+                    d = json.load(f)
+                _photo_idx = d if isinstance(d, dict) else {}
+            except Exception:
+                _photo_idx = {}
+        return _photo_idx
+
+
+def _photo_save_index():
+    with _photo_glock:
+        try:
+            os.makedirs(PHOTO_DIR, exist_ok=True)
+            tmp = PHOTO_INDEX + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(_photo_idx or {}, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, PHOTO_INDEX)
+        except Exception:
+            pass
+
+
+def artist_photo(name, refresh=False):
+    """返回头像字节；没有就返回 None（并记 3 天 miss，别反复打扰上游）。"""
+    if not name:
+        return None
+    idx = _photo_index()
+
+    def _read(rec):
+        if not rec or rec.get('miss') or not rec.get('file'):
+            return None
+        fp = os.path.join(PHOTO_DIR, rec['file'])
+        try:
+            if os.path.isfile(fp) and os.path.getsize(fp) > 500:
+                with open(fp, 'rb') as f:
+                    return f.read()
+        except Exception:
+            pass
+        return None
+
+    if not refresh:
+        got = _read(idx.get(name))
+        if got:
+            return got
+        rec = idx.get(name)
+        if rec and rec.get('miss') and time.time() - float(rec.get('ts') or 0) < 3 * 86400:
+            return None
+
+    with _photo_glock:
+        nl = _photo_nlocks.setdefault(name, threading.Lock())
+    with nl:
+        idx = _photo_index()
+        rec = None if refresh else idx.get(name)
+        got = _read(rec)
+        if got:
+            return got
+        if rec and rec.get('miss') and not refresh and \
+                time.time() - float(rec.get('ts') or 0) < 3 * 86400:
+            return None
+        data, artist_name = None, ''
+        if _photo_sem.acquire(timeout=20):
+            try:
+                data, artist_name = _fetch_artist_photo(name)
+            finally:
+                _photo_sem.release()
+        if data:
+            try:
+                os.makedirs(PHOTO_DIR, exist_ok=True)
+                fn = hashlib.sha1(name.encode('utf-8')).hexdigest()[:20] + '.jpg'
+                with open(os.path.join(PHOTO_DIR, fn), 'wb') as f:
+                    f.write(data)
+                idx[name] = {'file': fn, 'artist': artist_name,
+                             'ts': time.time(), 'miss': False}
+                _photo_save_index()
+            except Exception:
+                pass
+            return data
+        idx[name] = {'file': '', 'artist': '', 'ts': time.time(), 'miss': True}
+        _photo_save_index()
+        return None
+
+
+_prefetch_lock = threading.Lock()
+_prefetching = set()
+
+
+def prefetch_photos(lid, names):
+    """后台慢慢把这个库还没缓存的歌手照片查好，滚动时就不用等。"""
+    with _prefetch_lock:
+        if lid in _prefetching or not names:
+            return
+        _prefetching.add(lid)
+
+    def run():
+        try:
+            for n in names:
+                rec = _photo_index().get(n)
+                if rec:
+                    fp = os.path.join(PHOTO_DIR, rec.get('file') or '')
+                    if rec.get('file') and os.path.isfile(fp):
+                        continue
+                    if rec.get('miss') and time.time() - float(rec.get('ts') or 0) < 3 * 86400:
+                        continue
+                artist_photo(n)
+        except Exception:
+            pass
+        finally:
+            with _prefetch_lock:
+                _prefetching.discard(lid)
+
+    threading.Thread(target=run, daemon=True, name='photo-prefetch').start()
+
+
+def photo_placeholder(name):
+    """没匹配到照片时的占位图：按名字取色的渐变 + 首字。"""
+    h = int(hashlib.md5((name or '?').encode('utf-8')).hexdigest()[:6], 16)
+    hue = h % 360
+    ch = (name or '?').strip()[:1] or '?'
+    if re.match(r'[a-z0-9]', ch):
+        ch = ch.upper()
+    ch = ch.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="420" height="420" viewBox="0 0 420 420">'
+        '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+        f'<stop offset="0" stop-color="hsl({hue},44%,36%)"/>'
+        f'<stop offset="1" stop-color="hsl({(hue + 46) % 360},48%,14%)"/></linearGradient></defs>'
+        '<rect width="420" height="420" fill="url(#g)"/>'
+        f'<text x="210" y="262" text-anchor="middle" font-size="150" font-weight="700" '
+        'font-family="Microsoft YaHei,PingFang SC,Arial,sans-serif" '
+        f'fill="rgba(255,255,255,.82)">{ch}</text></svg>')
+    return svg.encode('utf-8')
+
+
+# ---- MV 封面缩略图：抽一帧缓存到 photo_cache/thumbs ----
+
+THUMB_DIR = os.path.join(PHOTO_DIR, 'thumbs')
+THUMB_SEM = threading.Semaphore(4)
+_thumb_locks = {}
+_thumb_glock = threading.Lock()
+
+
+def video_thumb(path):
+    """取视频一帧当封面（JPEG 字节），取不到返回 None。按路径+大小+时间缓存。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = hashlib.sha1(f'{path}|{st.st_size}|{int(st.st_mtime)}'.encode('utf-8')).hexdigest()[:24]
+    fp = os.path.join(THUMB_DIR, key + '.jpg')
+    try:
+        if os.path.isfile(fp) and os.path.getsize(fp) > 300:
+            with open(fp, 'rb') as f:
+                return f.read()
+    except OSError:
+        pass
+    with _thumb_glock:
+        lock = _thumb_locks.setdefault(key, threading.Lock())
+    with lock:
+        try:
+            if os.path.isfile(fp) and os.path.getsize(fp) > 300:
+                with open(fp, 'rb') as f:
+                    return f.read()
+        except OSError:
+            pass
+        exe = core.ffmpeg_exe()
+        if not exe:
+            return None
+        if not THUMB_SEM.acquire(timeout=25):
+            return None
+        tmp = fp + '.tmp.jpg'
+        try:
+            os.makedirs(THUMB_DIR, exist_ok=True)
+            info = probe_media(path)
+            dur = float(info.get('dur') or 0)
+            cands = []
+            if dur > 12:
+                cands.append(max(2.0, min(dur * 0.12, 40.0)))
+            cands += [1.0, 0.0]
+            for ts in cands:
+                try:
+                    cmd = [exe, '-hide_banner', '-loglevel', 'error', '-nostdin',
+                           '-ss', f'{ts:.2f}', '-i', path, '-frames:v', '1',
+                           '-vf', "scale='min(480,iw)':-2", '-q:v', '5', '-y', tmp]
+                    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=25, creationflags=getattr(core, 'NO_WINDOW', 0))
+                except Exception:
+                    continue
+                if os.path.isfile(tmp) and os.path.getsize(tmp) > 300:
+                    os.replace(tmp, fp)
+                    with open(fp, 'rb') as f:
+                        return f.read()
+            return None
+        except Exception:
+            return None
+        finally:
+            THUMB_SEM.release()
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+
+
 # ---------------- HTTP ----------------
 class Handler(BaseHTTPRequestHandler):
     server_version = 'MVLyrics/' + VERSION
@@ -605,6 +981,93 @@ class Handler(BaseHTTPRequestHandler):
                               extra={'Content-Disposition':
                                      'attachment; filename="lyrics_report.csv"'})
 
+        if path == '/api/libs':
+            libs = []
+            for it in load_libs():
+                item = dict(it)
+                try:
+                    item['artists'] = sum(
+                        1 for n in os.listdir(it['path'])
+                        if not n.startswith('.') and os.path.isdir(os.path.join(it['path'], n)))
+                except OSError:
+                    item['artists'] = 0
+                    item['missing'] = True
+                libs.append(item)
+            return self._json({'ok': True, 'libs': libs, 'root': ROOT})
+
+        if path == '/api/library':
+            lib = find_lib((q.get('id') or [''])[0])
+            if not lib:
+                return self._json({'error': '媒体库不存在'}, 404)
+            p = safe_path(lib['path'])
+            if not p or not os.path.isdir(p):
+                return self._json({'error': '目录不存在或不在允许范围：' + lib['path']}, 400)
+            artists = library_artists(lib)
+            prefetch_photos(lib.get('id') or lib.get('path'), [a['name'] for a in artists])
+            kw = (q.get('q') or [''])[0].strip().lower()
+            if kw:
+                artists = [a for a in artists if kw in a['name'].lower()]
+            return self._json({'ok': True, 'lib': lib, 'total': len(artists),
+                               'total_videos': sum(a['videos'] for a in artists),
+                               'artists': artists})
+
+        if path == '/api/library_artist':
+            lib = find_lib((q.get('id') or [''])[0])
+            if not lib:
+                return self._json({'error': '媒体库不存在'}, 404)
+            name = (q.get('name') or [''])[0]
+            if not name or os.path.basename(name) != name or name in ('.', '..'):
+                return self._json({'error': '名称不合法'}, 400)
+            folder = safe_path(os.path.join(lib['path'], name))
+            if not folder or not os.path.isdir(folder):
+                return self._json({'error': '文件夹不存在'}, 404)
+            files = core.collect_videos(folder, True)
+            rows = []
+            for f in files[:2000]:
+                artist, title = core.parse_media_name(f)
+                job = JOB.by_file.get(f) or {}
+                rows.append({'file': f, 'name': os.path.basename(f),
+                             'artist': artist, 'title': title,
+                             'srt': bool(local_srt(f)),
+                             'status': job.get('status') or '',
+                             'offset': job.get('offset'),
+                             'off_conf': job.get('off_conf'),
+                             'src': job.get('src') or ''})
+            return self._json({'ok': True, 'id': lib.get('id'), 'name': name,
+                               'folder': folder, 'videos': rows})
+
+        if path == '/api/photo':
+            name = (q.get('name') or [''])[0].strip()
+            if not name:
+                return self._json({'error': '缺少 name'}, 400)
+            data = artist_photo(name, bool(q.get('refresh')))
+            if data:
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/jpeg')
+                self.send_header('Content-Length', str(len(data)))
+                self.send_header('Cache-Control', 'public, max-age=86400')
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            svg = photo_placeholder(name)
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/svg+xml; charset=utf-8')
+            self.send_header('Content-Length', str(len(svg)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(svg)
+            return
+
+        if path == '/api/thumb':
+            f = safe_path((q.get('file') or [''])[0]) or ''
+            if not f or not os.path.isfile(f) or not f.lower().endswith(core.VIDEO_EXT):
+                return self._json({'error': 'not found'}, 404)
+            data = video_thumb(f)
+            if not data:
+                return self._json({'error': 'no thumb'}, 404)
+            return self._text(data, ctype='image/jpeg',
+                              extra={'Cache-Control': 'private, max-age=86400'})
+
         return self._json({'error': 'not found'}, 404)
 
     def do_POST(self):
@@ -656,7 +1119,47 @@ class Handler(BaseHTTPRequestHandler):
                 JOB.queue = set()
                 JOB.counts = {'ok': 0, 'maybe': 0, 'skip': 0, 'fail': 0}
             return self._json({'ok': True})
+        if u.path == '/api/libs':
+            return self._libs_post(body)
         return self._json({'error': 'not found'}, 404)
+
+    # --- 媒体库管理 ---
+    def _libs_post(self, body):
+        act = (body.get('action') or '').strip()
+        libs = load_libs()
+        if act == 'add':
+            raw = (body.get('path') or '').strip()
+            p = safe_path(raw) if raw else None
+            if not p or not os.path.isdir(p):
+                return self._json({'ok': False, 'error': '目录不存在或不在允许范围'}, 400)
+            if any(os.path.normpath(x['path']) == p for x in libs):
+                return self._json({'ok': False, 'error': '这个目录已经是媒体库了'}, 400)
+            name = (body.get('name') or '').strip()
+            if not name:
+                name = os.path.basename(p.rstrip('\\/')) or p
+            it = {'id': lib_id(p), 'name': name[:40], 'path': p, 'added': int(time.time())}
+            libs.append(it)
+            save_libs(libs)
+            return self._json({'ok': True, 'lib': it})
+        if act == 'remove':
+            lid = (body.get('id') or '').strip()
+            left = [x for x in libs if x.get('id') != lid]
+            if len(left) == len(libs):
+                return self._json({'ok': False, 'error': '媒体库不存在'}, 404)
+            save_libs(left)
+            return self._json({'ok': True})
+        if act == 'rename':
+            lid = (body.get('id') or '').strip()
+            name = (body.get('name') or '').strip()[:40]
+            if not name:
+                return self._json({'ok': False, 'error': '名称不能为空'}, 400)
+            for x in libs:
+                if x.get('id') == lid:
+                    x['name'] = name
+                    save_libs(libs)
+                    return self._json({'ok': True, 'lib': x})
+            return self._json({'ok': False, 'error': '媒体库不存在'}, 404)
+        return self._json({'ok': False, 'error': '未知操作'}, 400)
 
     # --- 业务 ---
     def _start(self, body):

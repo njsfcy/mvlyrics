@@ -575,6 +575,245 @@
     #folder{min-width:0}
     .ops button[data-srt]{display:none}   /* 手机上直接用预览看字幕 */
   }
+
+  /* ================= 顶部入口卡片：媒体库 ================= */
+  .entrycard{margin:0 0 14px;min-height:0;padding:5px 13px 5px 7px;display:inline-flex;
+        align-items:center;gap:9px;border-radius:13px;text-align:left;
+        background:linear-gradient(180deg, rgba(196,218,255,.115), rgba(150,180,240,.04) 55%, rgba(164,192,250,.07));
+        box-shadow:inset 0 1px 0 rgba(255,255,255,.24), inset 0 -1px 0 rgba(0,0,0,.30), 0 6px 18px rgba(0,0,0,.30)}
+  .entrycard:hover{background:linear-gradient(180deg, rgba(214,230,255,.19), rgba(160,190,245,.07) 55%, rgba(176,202,255,.11))}
+  .entrycard .ei{flex:none;width:26px;height:26px;border-radius:8px;display:grid;place-items:center;
+        font-size:13px;line-height:1;color:#cfe0ff;background:rgba(122,168,255,.16);
+        border:1px solid rgba(122,168,255,.30);box-shadow:inset 0 1px 0 rgba(255,255,255,.18)}
+  .entrycard .et{display:flex;align-items:baseline;gap:8px}
+  .entrycard .et b{font-size:13px;font-weight:650;letter-spacing:.2px}
+  .entrycard .et small{font-size:11px;color:var(--dim)}
+  .entrycard .earr{font-size:11.5px;color:#bcd2ff;padding-left:4px}
+  .entrycard:hover .earr{color:#e3edff}
+
+  /* ================= 媒体库（Emby 风格全屏） ================= */
+  body.libmode{overflow:hidden}
+  .libroot{position:fixed;inset:0;z-index:40;display:flex;flex-direction:column;overflow:hidden;
+        color:#e9eef7;background:radial-gradient(1100px 520px at 82% -12%, rgba(52,102,214,.22), transparent 62%),
+        radial-gradient(900px 480px at -8% 108%, rgba(110,74,200,.16), transparent 60%), #070a10}
+  .libroot[hidden]{display:none}
+  .lhead{position:relative;z-index:3;flex:none;display:flex;align-items:center;gap:10px;
+        padding:10px 20px;min-height:56px;flex-wrap:wrap;
+        background:linear-gradient(180deg, rgba(7,10,16,.94), rgba(7,10,16,.74));
+        border-bottom:1px solid rgba(255,255,255,.06);
+        backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
+  .lhead .lbtn{min-height:32px;padding:0 12px;font-size:12.5px;border-radius:10px;flex:none}
+  .llogo{display:flex;align-items:center;gap:8px;flex:none;margin-right:4px}
+  .llogo i{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;font-style:normal;
+        font-size:13px;color:#fff;background:linear-gradient(140deg,#6da3ff,#4a63ea 60%,#8a5bff);
+        box-shadow:0 6px 14px rgba(60,90,240,.45), inset 0 1px 0 rgba(255,255,255,.4)}
+  .llogo b{font-size:14px;font-weight:650;letter-spacing:.3px}
+  .ltabs{display:flex;align-items:center;gap:6px;min-width:0;overflow-x:auto;scrollbar-width:none}
+  .ltabs::-webkit-scrollbar{display:none}
+  .ltab{flex:none;display:inline-flex;align-items:center;gap:7px;min-height:32px;padding:0 11px;
+        border-radius:999px;font-size:12.5px;color:#b9c4d6;background:rgba(255,255,255,.045);
+        box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);white-space:nowrap;
+        backdrop-filter:none;-webkit-backdrop-filter:none}
+  .ltab:hover{background:rgba(255,255,255,.10);color:#eef2f9;box-shadow:inset 0 0 0 1px rgba(255,255,255,.10)}
+  .ltab.on{color:#fff;background:linear-gradient(180deg, rgba(122,168,255,.36), rgba(84,120,230,.20));
+        box-shadow:inset 0 0 0 1px rgba(150,190,255,.48), 0 4px 14px rgba(40,80,200,.30)}
+  .ltab small{font-size:11px;color:rgba(233,238,247,.55);font-variant-numeric:tabular-nums}
+  .ltab.on small{color:rgba(255,255,255,.78)}
+  .ltab .x{display:grid;place-items:center;width:16px;height:16px;border-radius:50%;font-size:10px;
+        color:rgba(233,238,247,.45);margin-right:-3px}
+  .ltab .x:hover{background:rgba(255,90,100,.34);color:#fff}
+  .lsp{flex:1 1 12px}
+  .lsearch{display:flex;align-items:center;gap:6px;flex:none;height:32px;padding:0 10px;border-radius:10px;
+        background:rgba(255,255,255,.05);box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+  .lsearch:focus-within{box-shadow:inset 0 0 0 1px rgba(122,168,255,.62), 0 0 0 3px rgba(122,168,255,.16)}
+  .lsearch span{color:#7f8ba0;font-size:14px;line-height:1}
+  .lsearch input{all:unset;width:170px;font-size:12.5px;color:#e9eef7}
+  .lsearch input::placeholder{color:#6f7b8f}
+
+  .lbody{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 22px 48px;
+        scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.18) transparent}
+  .lbody::-webkit-scrollbar{width:9px}
+  .lbody::-webkit-scrollbar-thumb{background:rgba(255,255,255,.14);border-radius:99px}
+  .linner{max-width:1560px;margin:0 auto}
+
+  .lhero{position:relative;height:clamp(120px,16vw,184px);margin:18px 0 16px;border-radius:18px;overflow:hidden;
+        background:linear-gradient(120deg,#131b2b,#0b0f18);box-shadow:0 18px 44px rgba(0,0,0,.5),
+        inset 0 0 0 1px rgba(255,255,255,.07)}
+  .lhero[hidden]{display:none}
+  .lhero .bg{position:absolute;inset:-40px;background-size:cover;background-position:center;
+        filter:blur(26px) saturate(1.3) brightness(.72);transform:scale(1.15);opacity:.62}
+  .lhero .fg{position:absolute;inset:0;background:
+        linear-gradient(90deg, rgba(7,10,16,.92) 0%, rgba(7,10,16,.62) 48%, rgba(7,10,16,.18) 100%),
+        linear-gradient(0deg, rgba(7,10,16,.72) 0%, transparent 55%)}
+  .lhero .in{position:absolute;left:24px;right:24px;bottom:18px;display:flex;flex-direction:column;align-items:flex-start}
+  .lhero h2{margin:0;font-size:clamp(20px,2.4vw,28px);font-weight:700;letter-spacing:.4px;
+        text-shadow:0 2px 12px rgba(0,0,0,.6)}
+  .lmeta{color:#b7c2d4;font-size:12.5px;margin-top:4px}
+  .ltoprow{display:flex;align-items:center;gap:10px;margin:0 0 14px;min-height:20px}
+  .ltoprow:empty{display:none}
+  .ltoprow .lsub{font-size:12px;color:#7f8b9e;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  /* 歌手墙 */
+  .agrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:20px 16px}
+  .agrid:empty{display:none}
+  .acard{position:relative;display:flex;flex-direction:column;gap:8px;cursor:pointer;border-radius:14px;outline:none}
+  .aphoto{position:relative;aspect-ratio:1/1;border-radius:14px;overflow:hidden;background:#141a24;
+        box-shadow:0 12px 26px rgba(0,0,0,.46), inset 0 0 0 1px rgba(255,255,255,.08);
+        transition:box-shadow .18s, transform .18s}
+  .aphoto.loading{background:linear-gradient(100deg,#131923 30%,#1f2836 50%,#131923 70%);background-size:200% 100%;animation:shim 1.3s linear infinite}
+  @keyframes shim{to{background-position:-200% 0}}
+  .aphoto img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .45s ease}
+  .aphoto::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+        box-shadow:inset 0 0 0 1px rgba(255,255,255,.09), inset 0 -40px 36px -30px rgba(0,0,0,.6)}
+  .acard:hover .aphoto,.acard:focus-visible .aphoto{transform:translateY(-3px);
+        box-shadow:0 0 0 2px rgba(132,176,255,.62), 0 18px 36px rgba(0,0,0,.56)}
+  .acard:hover .aphoto img{transform:scale(1.06)}
+  .acard .an{font-size:13.5px;font-weight:600;line-height:1.3;padding:0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .acard .am{display:flex;align-items:center;gap:6px;padding:0 2px;font-size:11.5px;color:#8793a6}
+  .lempty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+        min-height:38vh;color:#8793a6;font-size:13.5px;text-align:center;padding:28px}
+  .lempty b{color:#e9eef7;font-size:17px;font-weight:650}
+  .lempty .lbtn{min-height:36px;padding:0 16px;font-size:13px;border-radius:11px}
+
+  /* 歌手详情 */
+  #libMV[hidden],#libArtists[hidden]{display:none}
+  .ahero{position:relative;margin:18px 0 20px;border-radius:18px;overflow:hidden;min-height:176px;
+        background:linear-gradient(120deg,#131b2b,#0b0f18);box-shadow:0 18px 44px rgba(0,0,0,.5),
+        inset 0 0 0 1px rgba(255,255,255,.07)}
+  .ahero .bg{position:absolute;inset:-40px;background-size:cover;background-position:center 30%;
+        filter:blur(30px) saturate(1.3) brightness(.66);transform:scale(1.16);opacity:.6}
+  .ahero .fg{position:absolute;inset:0;background:
+        linear-gradient(90deg, rgba(7,10,16,.94) 0%, rgba(7,10,16,.66) 52%, rgba(7,10,16,.28) 100%),
+        linear-gradient(0deg, rgba(7,10,16,.8) 0%, transparent 58%)}
+  .ahero .back{position:absolute;left:14px;top:14px;z-index:3;min-height:30px;padding:0 11px;
+        font-size:12px;border-radius:9px;background:rgba(10,14,22,.5);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
+  .ahero .in{position:relative;z-index:2;display:flex;align-items:flex-end;gap:18px;padding:54px 22px 20px}
+  .aposter{flex:none;width:104px;height:104px;border-radius:16px;object-fit:cover;background:#141a24;
+        box-shadow:0 16px 34px rgba(0,0,0,.6), inset 0 0 0 1px rgba(255,255,255,.14)}
+  .ainfo{min-width:0;padding-bottom:4px}
+  .ainfo h2{margin:0;font-size:clamp(20px,2.5vw,28px);font-weight:700;letter-spacing:.3px;
+        text-shadow:0 2px 12px rgba(0,0,0,.6);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .asub{margin-top:5px;font-size:12px;color:#8b97aa;font-family:Consolas,"Courier New",monospace;
+        overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  /* MV 海报墙（16:9 横版） */
+  .mgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(236px,1fr));gap:20px 16px}
+  .mvcard{display:flex;flex-direction:column;gap:7px;cursor:pointer;outline:none;border-radius:12px}
+  .mthumb{position:relative;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:#141a24;
+        box-shadow:0 12px 26px rgba(0,0,0,.46), inset 0 0 0 1px rgba(255,255,255,.07);
+        transition:box-shadow .18s, transform .18s}
+  .mthumb img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .45s ease}
+  .mthumb.noimg{background:radial-gradient(90% 120% at 20% 0%, #2b3a5c, #131a26 62%, #0c1119)}
+  .mthumb.noimg::before{content:"♪";position:absolute;inset:0;display:grid;place-items:center;
+        font-size:34px;color:rgba(180,205,255,.30)}
+  .mthumb::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;
+        background:linear-gradient(0deg, rgba(0,0,0,.5) 0%, transparent 42%);
+        box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+  .mvcard:hover .mthumb,.mvcard:focus-visible .mthumb{transform:translateY(-3px);
+        box-shadow:0 0 0 2px rgba(132,176,255,.62), 0 18px 36px rgba(0,0,0,.56)}
+  .mvcard:hover .mthumb img{transform:scale(1.06)}
+  .mplay{position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;
+        display:grid;place-items:center;font-size:15px;color:#fff;z-index:2;pointer-events:none;
+        background:rgba(8,12,20,.58);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+        box-shadow:inset 0 0 0 1px rgba(255,255,255,.26), 0 8px 20px rgba(0,0,0,.5);
+        opacity:0;transform:scale(.86);transition:opacity .18s, transform .18s}
+  .mvcard:hover .mplay,.mvcard:focus-visible .mplay{opacity:1;transform:scale(1)}
+  .mbadge{position:absolute;left:8px;top:8px;z-index:2;font-size:10.5px;line-height:1.75;padding:0 7px;
+        border-radius:6px;color:#c9f2d9;background:rgba(8,20,14,.66);border:1px solid rgba(110,225,160,.42);
+        backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+  .mbadge.no{color:#b9c4d6;border-color:rgba(255,255,255,.2);background:rgba(8,12,20,.5)}
+  .mtitle{font-size:13.5px;font-weight:600;line-height:1.35;padding:0 2px;color:#eef2f9;height:2.7em;
+        display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .msub{font-size:11.5px;color:#8793a6;padding:0 2px;margin-top:-3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mmsg{grid-column:1/-1;color:#8793a6;font-size:13px;padding:14px 2px}
+
+  /* 新建媒体库弹窗里的目录列表 */
+  .lbdirs{display:flex;flex-direction:column;gap:2px;margin-top:10px;max-height:200px;overflow:auto;
+        border-radius:12px;padding:6px;background:rgba(0,0,0,.22);border:1px solid rgba(255,255,255,.07)}
+  .lbdirs a{display:flex;align-items:center;gap:8px;padding:6px 9px;border-radius:9px;color:var(--fg);
+        text-decoration:none;font-size:13px;cursor:pointer}
+  .lbdirs a:hover{background:rgba(255,255,255,.08)}
+  .lbdirs .n{margin-left:auto;color:var(--dim);font-size:11.5px}
+
+  /* ================= 全屏播放器（剧场） ================= */
+  .theater{position:fixed;inset:0;z-index:46;background:#000;color:#fff;overflow:hidden;
+        user-select:none;-webkit-user-select:none}
+  .theater[hidden]{display:none}
+  .theater video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+  .theater input[type=range]{-webkit-appearance:none;appearance:none;height:4px;border-radius:99px;outline:none;
+        background:linear-gradient(90deg,#7aa8ff var(--p,0%), rgba(255,255,255,.24) var(--p,0%))}
+  .theater input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;border-radius:50%;
+        background:#fff;border:0;box-shadow:0 1px 6px rgba(0,0,0,.6);cursor:pointer}
+  .theater input[type=range]::-moz-range-thumb{width:13px;height:13px;border:0;border-radius:50%;background:#fff}
+  .theater .tsub{position:absolute;left:5%;right:5%;bottom:96px;z-index:3;text-align:center;pointer-events:none;
+        white-space:pre-line;font-weight:650;line-height:1.38;font-size:clamp(18px,2.5vw,32px);color:#fff;
+        text-shadow:0 2px 10px rgba(0,0,0,.95), 0 0 4px rgba(0,0,0,.95);transition:bottom .25s ease}
+  .theater.uiidle .tsub{bottom:5.5%}
+  .theater .tmsg{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);z-index:4;
+        text-align:center;padding:0 28px;color:#d5ddeb;font-size:13.5px;display:none}
+  .theater .tmsg.show{display:block}
+  .theater .tmsg button{margin-left:10px;min-height:28px;padding:0 11px;font-size:12px;border-radius:9px}
+  .theater .ttop{position:absolute;left:0;right:0;top:0;z-index:5;display:flex;align-items:flex-start;gap:12px;
+        padding:14px 18px 30px;background:linear-gradient(180deg, rgba(0,0,0,.72), rgba(0,0,0,0));
+        transition:opacity .25s ease}
+  .theater .ttitle{min-width:0;flex:1;padding-top:3px}
+  .theater .ttitle b{display:block;font-size:14.5px;font-weight:600;white-space:nowrap;overflow:hidden;
+        text-overflow:ellipsis;text-shadow:0 2px 10px rgba(0,0,0,.8)}
+  .theater .ttitle span{display:block;margin-top:2px;font-size:12px;color:rgba(230,238,250,.66);
+        white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .theater .tacts{flex:none;display:flex;gap:8px}
+  .theater .tacts button{min-height:30px;padding:0 12px;font-size:12px;border-radius:9px;
+        background:rgba(20,26,36,.5);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16);backdrop-filter:none;-webkit-backdrop-filter:none}
+  .theater .tacts button:hover{background:rgba(40,52,74,.74);box-shadow:inset 0 0 0 1px rgba(255,255,255,.26)}
+  .theater .tacts #tClose{width:34px;padding:0;font-size:13px}
+  .theater .tbottom{position:absolute;left:0;right:0;bottom:0;z-index:5;padding:26px 18px 14px;
+        background:linear-gradient(0deg, rgba(0,0,0,.78), rgba(0,0,0,0));transition:opacity .25s ease}
+  .theater .tseek{display:flex;align-items:center;margin-bottom:10px}
+  .theater .tseek input[type=range]{width:100%;margin:0;cursor:pointer}
+  .theater .tbar{display:flex;align-items:center;gap:10px}
+  .theater .tb{min-height:32px;min-width:32px;padding:0 8px;border:0;border-radius:9px;background:none;
+        color:#fff;font-size:15px;line-height:1;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
+  .theater .tb:hover{background:rgba(255,255,255,.14);box-shadow:none}
+  .theater .ttime{font-size:12.5px;color:rgba(232,238,248,.86);font-variant-numeric:tabular-nums;min-width:112px}
+  .theater .tsp{flex:1}
+  .theater .tvol{width:86px;cursor:pointer}
+  .theater.uiidle{cursor:none}
+  .theater.uiidle .ttop,.theater.uiidle .tbottom{opacity:0;pointer-events:none}
+
+  @media (max-width:720px){
+    .entrycard{margin-bottom:12px}
+    .lhead{padding:8px 10px;gap:7px;min-height:50px}
+    .llogo{display:none}
+    .lhead .lbtn{padding:0 9px;font-size:12px;min-height:30px}
+    .ltabs{order:5;flex:1 1 100%;padding-bottom:2px}
+    .lsearch{flex:1;min-width:0;height:30px}
+    .lsearch input{width:100%}
+    .lbody{padding:0 12px 40px}
+    .lhero{margin:12px 0;border-radius:14px;height:112px}
+    .lhero .in{left:14px;right:14px;bottom:12px}
+    .lhero h2{font-size:19px}
+    .agrid{grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:14px 10px}
+    .acard{gap:6px}
+    .aphoto{border-radius:12px}
+    .acard .an{font-size:12px}
+    .acard .am{font-size:10.5px}
+    .mgrid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px 10px}
+    .mtitle{font-size:12.5px}
+    .msub{font-size:10.5px}
+    .mplay{opacity:.9;transform:none;width:38px;height:38px;margin:-19px 0 0 -19px;font-size:13px}
+    .ahero{margin:12px 0 14px;min-height:150px;border-radius:14px}
+    .ahero .in{gap:12px;padding:48px 14px 14px}
+    .aposter{width:78px;height:78px;border-radius:13px}
+    .lempty{min-height:32vh}
+    .theater .ttop{padding:10px 10px 24px}
+    .theater .ttitle b{font-size:13px}
+    .theater .tacts #tAdjust{padding:0 9px;font-size:11.5px}
+    .theater .tbottom{padding:22px 10px calc(10px + env(safe-area-inset-bottom))}
+    .theater .tvol,.theater #tMute{display:none}
+    .theater .ttime{min-width:0;font-size:11.5px}
+    .theater .tsub{bottom:86px}
+    .theater.uiidle .tsub{bottom:4.5%}
+  }
 </style>
 </head>
 <body>
@@ -590,6 +829,13 @@
     <span class="pill" id="pill">就绪</span>
   </header>
 
+  <button class="entrycard" id="btnLib" type="button" title="进入媒体库">
+    <span class="ei">▦</span>
+    <span class="et"><b>媒体库</b><small>按歌手浏览 · 全屏看 MV</small></span>
+    <span class="earr">进入 →</span>
+  </button>
+
+  <div id="viewLyrics">
   <section class="card clip">
     <div class="sechead"><span class="no">1</span><h2>选择目录</h2>
       <span class="hint">填容器内路径，子文件夹会一起扫</span></div>
@@ -730,6 +976,45 @@
       <div class="log" id="log"></div>
     </div>
   </section>
+  </div><!-- /viewLyrics -->
+
+  <div id="viewLib" class="libroot" hidden>
+    <header class="lhead">
+      <button class="lbtn" id="libExit" title="返回歌词字幕">← 歌词字幕</button>
+      <div class="llogo"><i>▦</i><b>媒体库</b></div>
+      <div class="ltabs" id="libTabs"></div>
+      <div class="lsp"></div>
+      <label class="lsearch"><span>&#8981;</span><input id="libSearch" placeholder="搜索歌手 / 乐队"></label>
+      <button class="lbtn" id="libRefresh" title="重新扫描目录并刷新照片">刷新</button>
+      <button class="lbtn" id="libAdd" title="把目录设为媒体库">＋ 新建</button>
+    </header>
+    <main class="lbody" id="libBody">
+      <div class="linner">
+        <section id="libArtists">
+          <div class="lhero" id="libHero" hidden>
+            <div class="bg" id="libHeroBg"></div>
+            <div class="fg"></div>
+            <div class="in"><h2 id="libTitle">媒体库</h2><div class="lmeta" id="libStat"></div></div>
+          </div>
+          <div class="ltoprow"><span class="lsub" id="libHint"></span></div>
+          <div class="agrid" id="agrid"></div>
+          <div class="lempty" id="libEmpty" style="display:none"></div>
+        </section>
+        <section id="libMV" hidden>
+          <div class="ahero">
+            <div class="bg" id="mvHeroBg"></div>
+            <div class="fg"></div>
+            <button class="lbtn back" id="libBack">← 全部歌手</button>
+            <div class="in">
+              <img id="mvPhoto" class="aposter" alt="">
+              <div class="ainfo"><h2 id="mvName"></h2><div class="lmeta" id="mvMeta"></div><div class="asub" id="mvSub"></div></div>
+            </div>
+          </div>
+          <div class="mgrid" id="mvList"></div>
+        </section>
+      </div>
+    </main>
+  </div>
 </div>
 
 <!-- 浏览目录 -->
@@ -741,6 +1026,31 @@
       <button id="bUp">上一层</button>
       <button id="bUse" class="primary">用这个目录</button>
       <button id="bClose">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 新建媒体库 -->
+<div class="mask" id="mLib">
+  <div class="modal" style="width:min(600px,96vw)">
+    <h3>新建媒体库 <span>选一个目录，里面每个子文件夹会按名字匹配歌手照片</span></h3>
+    <div class="body">
+      <div class="row">
+        <div class="field" style="flex:1;min-width:0"><span class="flabel">目录</span>
+          <input type="text" id="lbPath" placeholder="/mv/华语" style="flex:1;min-width:0;font:13px/1.4 Consolas,monospace">
+        </div>
+      </div>
+      <div class="row">
+        <div class="field" style="flex:1;min-width:0"><span class="flabel">名称</span>
+          <input type="text" id="lbName" placeholder="例如：华语 MV（留空用目录名）" style="flex:1;min-width:0">
+        </div>
+      </div>
+      <div class="lbdirs" id="lbDirs"></div>
+      <div class="tiny" id="lbMsg" style="margin-top:8px;color:var(--dim)"></div>
+    </div>
+    <div class="foot">
+      <button id="lbCancel">取消</button>
+      <button id="lbSave" class="primary">设为媒体库</button>
     </div>
   </div>
 </div>
@@ -830,6 +1140,31 @@
         <div class="hd"><span id="pCount">0 句</span><span style="margin-left:auto" id="pTime"></span></div>
         <div class="lyrics" id="pLyrics"></div>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- 全屏播放器 -->
+<div id="theater" class="theater" hidden>
+  <video id="tVideo" playsinline preload="metadata"></video>
+  <div class="tsub" id="tSub"></div>
+  <div class="tmsg" id="tMsg"></div>
+  <div class="ttop">
+    <div class="ttitle"><b id="tName"></b><span id="tArtist"></span></div>
+    <div class="tacts">
+      <button id="tAdjust" title="打开歌词调整（偏移校准）">歌词调整</button>
+      <button id="tClose" title="关闭 (Esc)">✕</button>
+    </div>
+  </div>
+  <div class="tbottom">
+    <div class="tseek"><input type="range" id="tSeek" min="0" max="1000" step="1" value="0"></div>
+    <div class="tbar">
+      <button class="tb" id="tPlay" title="播放 / 暂停（空格）">▶</button>
+      <span class="ttime" id="tTime">00:00 / --:--</span>
+      <span class="tsp"></span>
+      <button class="tb" id="tMute" title="静音">🔊</button>
+      <input type="range" class="tvol" id="tVol" min="0" max="1" step="0.05" value="1" title="音量">
+      <button class="tb" id="tFull" title="浏览器全屏（F）">⛶</button>
     </div>
   </div>
 </div>
@@ -1606,6 +1941,18 @@ function closePreview(){
   const v = $('pVideo');
   v.pause(); v.onerror = null; v.removeAttribute('src'); v.load();
   PV.cues = []; PV.base = 0;
+  // 从全屏播放器点「歌词调整」打开的：关掉后刷新字幕并继续播
+  if (!$('theater').hidden && TH.file){
+    TH.adjusting = false;
+    const gen = TH.gen;
+    thLoadCues(gen);
+    const tv = $('tVideo');
+    if (TH.wasPlaying && tv.paused){
+      if (TH.streaming){ const t = thTime(); thStartStream(TH.file, TH.mode, t, gen, true); }
+      else tv.play().catch(() => {});
+    }
+    thShowUI();
+  }
 }
 
 $('pLyrics').addEventListener('click', ev => {
@@ -1681,7 +2028,7 @@ $('pClose').onclick = closePreview;
 document.addEventListener('keydown', e => {
   if (!$('mPrev').classList.contains('show')) return;
   if ($('mPick').classList.contains('show')) return;   // 选词窗打开时别动偏移
-  if (e.key === 'Escape'){ closePreview(); return; }
+  if (e.key === 'Escape'){ e.preventDefault(); closePreview(); return; }
   if (e.key === 'ArrowLeft'){ setDrag(PV.drag - 0.1); e.preventDefault(); }
   if (e.key === 'ArrowRight'){ setDrag(PV.drag + 0.1); e.preventDefault(); }
 });
@@ -1856,6 +2203,612 @@ $('btnProxyTest').onclick = async () => {
   if (res.youtube && res.youtube.err) logLine('代理测试 YouTube：' + res.youtube.err, 'err');
 };
 
+/* ================= 媒体库（Emby 风格全屏） ================= */
+const LIB = {libs: [], cur: '', artists: [], artist: null, loaded: false, req: 0};
+let lbCur = '';
+
+function switchView(name){
+  const lib = name === 'lib';
+  if (!lib) thClose();
+  $('viewLib').hidden = !lib;
+  document.body.classList.toggle('libmode', lib);
+  try { localStorage.setItem('mvlyrics_view', name); } catch(e){}
+  if (lib) libInit();
+}
+
+function phSvg(name){
+  let h = 0;
+  for (const c of String(name || '?')) h = (h * 31 + c.codePointAt(0)) >>> 0;
+  const hue = h % 360, ch = String(name || '?').trim().slice(0, 1).toUpperCase() || '?';
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="420" height="420" viewBox="0 0 420 420">` +
+    `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
+    `<stop offset="0" stop-color="hsl(${hue},44%,36%)"/>` +
+    `<stop offset="1" stop-color="hsl(${(hue + 46) % 360},48%,14%)"/></linearGradient></defs>` +
+    `<rect width="420" height="420" fill="url(#g)"/>` +
+    `<text x="210" y="262" text-anchor="middle" font-size="150" font-weight="700" ` +
+    `font-family="Arial,sans-serif" fill="rgba(255,255,255,.82)">${esc(ch)}</text></svg>`;
+}
+function fallbackPhoto(name){
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(phSvg(name));
+}
+function photoUrl(name){ return '/api/photo?name=' + encodeURIComponent(name); }
+
+async function loadLibs(){
+  let r;
+  try { r = await (await fetch('/api/libs')).json(); }
+  catch(e){ r = {libs: []}; }
+  LIB.libs = r.libs || [];
+  LIB.loaded = true;
+  if (!LIB.libs.some(l => l.id === LIB.cur)) LIB.cur = (LIB.libs[0] || {}).id || '';
+  renderLibTabs();
+  if (LIB.cur) openLib(LIB.cur);
+  else showLibEmpty();
+}
+
+function libInit(){
+  if (!LIB.loaded) loadLibs();
+  else if (LIB.cur) openLib(LIB.cur);
+  else showLibEmpty();
+}
+
+function renderLibTabs(){
+  const box = $('libTabs');
+  box.innerHTML = '';
+  LIB.libs.forEach(l => {
+    const b = document.createElement('button');
+    b.className = 'ltab' + (l.id === LIB.cur ? ' on' : '');
+    b.title = l.missing ? '目录不存在：' + l.path : l.path;
+    b.innerHTML = `<span>${esc(l.name)}</span><small>${l.missing ? '!' : (l.artists || 0)}</small>` +
+                  `<span class="x" title="移除这个媒体库">✕</span>`;
+    b.onclick = ev => {
+      if (ev.target.closest('.x')){ ev.stopPropagation(); libRemove(l); return; }
+      if (LIB.cur === l.id){
+        if (!$('libMV').hidden) backToWall();       // 再点当前库：回到歌手墙
+        else $('libBody').scrollTo({top: 0, behavior: 'smooth'});
+        return;
+      }
+      LIB.cur = l.id;
+      renderLibTabs();
+      openLib(l.id);
+    };
+    box.appendChild(b);
+  });
+}
+
+function showLibEmpty(){
+  LIB.artists = [];
+  $('libHero').hidden = true;
+  $('libMV').hidden = true;
+  $('libArtists').hidden = false;
+  $('agrid').innerHTML = '';
+  $('libHint').textContent = '';
+  $('libStat').textContent = '';
+  const e = $('libEmpty');
+  e.style.display = '';
+  e.innerHTML = '<b>还没有媒体库</b><span>把一个装着歌手子文件夹的目录设为媒体库，就会按文件夹名匹配歌手照片</span>';
+  const btn = document.createElement('button');
+  btn.className = 'lbtn';
+  btn.textContent = '＋ 新建媒体库';
+  btn.onclick = openLibModal;
+  e.appendChild(btn);
+}
+
+async function libRemove(l){
+  if (!confirm(`移除媒体库「${l.name}」？\n只移除这个入口，磁盘上的文件不会动。`)) return;
+  let r;
+  try { r = await post('/api/libs', {action: 'remove', id: l.id}); }
+  catch(e){ r = {ok: false, error: '移除失败：' + e}; }
+  if (!r.ok){ alert(r.error || '移除失败'); return; }
+  LIB.libs = LIB.libs.filter(x => x.id !== l.id);
+  if (LIB.cur === l.id) LIB.cur = (LIB.libs[0] || {}).id || '';
+  renderLibTabs();
+  if (LIB.cur) openLib(LIB.cur);
+  else showLibEmpty();
+}
+
+async function openLib(id){
+  const lib = LIB.libs.find(l => l.id === id);
+  const seq = ++LIB.req;
+  LIB.artist = null;
+  $('libMV').hidden = true;
+  $('libArtists').hidden = false;
+  $('libEmpty').style.display = 'none';
+  $('libSearch').value = '';
+  $('libTitle').textContent = lib ? lib.name : '媒体库';
+  $('libHint').textContent = lib ? lib.path : '';
+  $('libStat').textContent = '';
+  $('libHero').hidden = false;
+  $('libHeroBg').style.backgroundImage = '';
+  $('agrid').innerHTML = Array.from({length: 15}, () =>
+    '<div class="acard"><div class="aphoto loading"></div><div class="an">&nbsp;</div></div>').join('');
+  $('libBody').scrollTo({top: 0});
+  let r;
+  try { r = await (await fetch('/api/library?id=' + encodeURIComponent(id))).json(); }
+  catch(e){ r = {error: '加载失败：' + e}; }
+  if (seq !== LIB.req) return;
+  if (r.error){
+    LIB.artists = [];
+    $('libHero').hidden = true;
+    $('agrid').innerHTML = '';
+    $('libEmpty').style.display = '';
+    $('libEmpty').innerHTML = '';
+    $('libEmpty').textContent = r.error;
+    return;
+  }
+  LIB.artists = r.artists || [];
+  $('libStat').textContent = `${r.total || 0} 位歌手 · ${r.total_videos || 0} 个 MV`;
+  $('libHeroBg').style.backgroundImage = LIB.artists.length
+    ? `url("${photoUrl(LIB.artists[0].name)}")` : '';
+  renderArtists(LIB.artists);
+}
+
+function renderArtists(list){
+  const box = $('agrid');
+  const empty = $('libEmpty');
+  box.innerHTML = '';
+  if (!list.length){
+    box.style.display = 'none';
+    empty.style.display = '';
+    empty.innerHTML = '';
+    empty.textContent = LIB.artists.length ? '没有匹配的歌手' : '这个目录下没有子文件夹';
+    return;
+  }
+  box.style.display = '';
+  empty.style.display = 'none';
+  const frag = document.createDocumentFragment();
+  list.forEach(a => {
+    const card = document.createElement('div');
+    card.className = 'acard';
+    card.tabIndex = 0;
+    card.title = a.name;
+    const ph = document.createElement('div');
+    ph.className = 'aphoto loading';
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.alt = a.name;
+    img.src = photoUrl(a.name);
+    img.onload = () => ph.classList.remove('loading');
+    img.onerror = () => {
+      ph.classList.remove('loading');
+      img.onerror = null;
+      img.src = fallbackPhoto(a.name);
+    };
+    ph.appendChild(img);
+    const nm = document.createElement('div');
+    nm.className = 'an';
+    nm.textContent = a.name;
+    const meta = document.createElement('div');
+    meta.className = 'am';
+    meta.textContent = a.videos ? `${a.videos} 个 MV` : '空文件夹';
+    card.append(ph, nm, meta);
+    card.onclick = () => openArtist(a);
+    card.onkeydown = ev => { if (ev.key === 'Enter'){ ev.preventDefault(); openArtist(a); } };
+    frag.appendChild(card);
+  });
+  box.appendChild(frag);
+}
+
+function backToWall(){
+  LIB.artist = null;
+  $('libMV').hidden = true;
+  $('libArtists').hidden = false;
+  $('libHero').hidden = false;
+  $('libBody').scrollTo({top: 0});
+}
+
+async function openArtist(a){
+  LIB.artist = a;
+  $('libArtists').hidden = true;
+  $('libMV').hidden = false;
+  $('mvName').textContent = a.name;
+  $('mvMeta').textContent = '正在读取…';
+  $('mvSub').textContent = '';
+  const purl = photoUrl(a.name);
+  $('mvHeroBg').style.backgroundImage = `url("${purl}")`;
+  const p = $('mvPhoto');
+  p.onerror = () => { p.onerror = null; p.src = fallbackPhoto(a.name); };
+  p.src = purl;
+  $('mvList').innerHTML = '<div class="mmsg">读取 MV 列表…</div>';
+  $('libBody').scrollTo({top: 0});
+  let r;
+  try {
+    r = await (await fetch('/api/library_artist?id=' + encodeURIComponent(LIB.cur) +
+                           '&name=' + encodeURIComponent(a.name))).json();
+  } catch(e){ r = {error: '加载失败：' + e}; }
+  if (!LIB.artist || LIB.artist.name !== a.name) return;
+  if (r.error){
+    $('mvMeta').textContent = '';
+    $('mvList').innerHTML = `<div class="mmsg">${esc(r.error)}</div>`;
+    return;
+  }
+  const vids = r.videos || [];
+  const withSrt = vids.filter(v => v.srt).length;
+  $('mvMeta').textContent = `${vids.length} 个 MV · ${withSrt} 个有字幕`;
+  $('mvSub').textContent = r.folder || '';
+  if (!vids.length){
+    $('mvList').innerHTML = '<div class="mmsg">这个文件夹里没有视频文件</div>';
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  vids.forEach(v => {
+    const title = (v.title || '').trim() || v.name.replace(/\.[^.]+$/, '');
+    const card = document.createElement('div');
+    card.className = 'mvcard';
+    card.tabIndex = 0;
+    card.title = v.name;
+    const thumb = document.createElement('div');
+    thumb.className = 'mthumb';
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.alt = '';
+    img.src = '/api/thumb?file=' + encodeURIComponent(v.file);
+    img.onerror = () => { img.onerror = null; img.remove(); thumb.classList.add('noimg'); };
+    thumb.appendChild(img);
+    const play = document.createElement('span');
+    play.className = 'mplay';
+    play.textContent = '▶';
+    const badge = document.createElement('span');
+    badge.className = 'mbadge' + (v.srt ? '' : ' no');
+    badge.textContent = v.srt ? '字幕' : '无字幕';
+    thumb.append(play, badge);
+    const tt = document.createElement('div');
+    tt.className = 'mtitle';
+    tt.textContent = title;
+    const sub = document.createElement('div');
+    sub.className = 'msub';
+    sub.textContent = v.name;
+    card.append(thumb, tt, sub);
+    card.onclick = () => openTheater(v, a.name);
+    card.onkeydown = ev => { if (ev.key === 'Enter'){ ev.preventDefault(); openTheater(v, a.name); } };
+    frag.appendChild(card);
+  });
+  $('mvList').innerHTML = '';
+  $('mvList').appendChild(frag);
+}
+
+/* 新建媒体库：目录选择弹窗 */
+function openLibModal(){
+  $('lbPath').value = '';
+  $('lbName').value = '';
+  $('lbName').dataset.auto = '1';
+  $('lbMsg').textContent = '';
+  $('lbDirs').innerHTML = '';
+  $('mLib').classList.add('show');
+  lbGo('');
+}
+
+async function lbGo(path){
+  let r;
+  try { r = await (await fetch('/api/browse?path=' + encodeURIComponent(path || ''))).json(); }
+  catch(e){ $('lbMsg').textContent = '读取目录失败：' + e; return; }
+  if (r.error){ $('lbMsg').textContent = r.error; return; }
+  lbCur = r.path;
+  $('lbPath').value = r.path;
+  const nameEl = $('lbName');
+  if (!nameEl.value.trim() || nameEl.dataset.auto === '1'){
+    nameEl.value = r.path.split(/[\\/]/).filter(Boolean).pop() || r.path;
+    nameEl.dataset.auto = '1';
+  }
+  const box = $('lbDirs');
+  box.innerHTML = '';
+  if (r.parent && r.parent !== r.path){
+    const up = document.createElement('a');
+    up.innerHTML = '↩ <span>.. 上一层</span>';
+    up.onclick = () => lbGo(r.parent);
+    box.appendChild(up);
+  }
+  const dirs = (r.items || []).filter(x => x.type === 'dir');
+  if (!dirs.length){
+    const t = document.createElement('div');
+    t.className = 'tiny';
+    t.style.cssText = 'padding:6px 8px';
+    t.textContent = '这里没有子目录（也可以直接点「设为媒体库」用当前目录）';
+    box.appendChild(t);
+  }
+  dirs.forEach(it => {
+    const a = document.createElement('a');
+    a.innerHTML = `📁 <span>${esc(it.name)}</span><span class="n">${it.videos ? it.videos + ' 个视频' : ''}</span>`;
+    a.onclick = () => lbGo(it.path);
+    box.appendChild(a);
+  });
+  $('lbMsg').textContent = `当前：${r.path}（里面 ${dirs.length} 个子文件夹，每个子文件夹算一位歌手）`;
+}
+
+/* 媒体库事件绑定 */
+$('btnLib').onclick = () => switchView('lib');
+$('libExit').onclick = () => switchView('lyrics');
+$('libAdd').onclick = openLibModal;
+$('libBack').onclick = backToWall;
+$('libRefresh').onclick = () => { LIB.loaded = false; loadLibs(); };
+$('libSearch').addEventListener('input', () => {
+  if (!$('libMV').hidden) backToWall();
+  const kw = $('libSearch').value.trim().toLowerCase();
+  const list = kw ? LIB.artists.filter(a => a.name.toLowerCase().includes(kw)) : LIB.artists;
+  renderArtists(list);
+  const lib = LIB.libs.find(l => l.id === LIB.cur);
+  $('libHint').textContent = lib ? (lib.path + (kw ? ` · 筛出 ${list.length} 位` : '')) : '';
+});
+$('lbCancel').onclick = () => $('mLib').classList.remove('show');
+$('lbName').addEventListener('input', () => { $('lbName').dataset.auto = '0'; });
+$('lbPath').addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDefault(); lbGo($('lbPath').value.trim()); } });
+$('lbPath').addEventListener('change', () => { lbGo($('lbPath').value.trim()); });
+$('lbSave').onclick = async () => {
+  const path = $('lbPath').value.trim();
+  const name = $('lbName').value.trim();
+  if (!path){ $('lbMsg').textContent = '请先选择一个目录'; return; }
+  $('lbSave').disabled = true;
+  try {
+    const r = await post('/api/libs', {action: 'add', path, name});
+    if (!r.ok){ $('lbMsg').textContent = r.error || '保存失败'; return; }
+    $('mLib').classList.remove('show');
+    LIB.cur = r.lib.id;
+    LIB.loaded = false;
+    await loadLibs();
+  } catch(e){ $('lbMsg').textContent = '保存失败：' + e; }
+  finally { $('lbSave').disabled = false; }
+};
+
+/* ================= 全屏播放器（剧场） ================= */
+const TH = {file:'', row:null, cues: [], base: 0, dur: 0, mode: '', streaming: false, gen: 0,
+            raf: 0, playing: -2, hideT: 0, wasPlaying: false, adjusting: false, triedEnc: false};
+
+function thTime(){ return (TH.base || 0) + ($('tVideo').currentTime || 0); }
+function thDur(){
+  const v = $('tVideo');
+  if (TH.dur > 0) return TH.dur;
+  return (isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
+}
+function thMsg(txt, actLabel, actFn){
+  const m = $('tMsg');
+  m.innerHTML = '';
+  if (!txt){ m.classList.remove('show'); return; }
+  m.classList.add('show');
+  m.appendChild(document.createTextNode(txt));
+  if (actLabel){
+    const b = document.createElement('button');
+    b.textContent = actLabel;
+    b.addEventListener('click', ev => { ev.stopPropagation(); actFn && actFn(); });
+    m.appendChild(b);
+  }
+}
+function thSetPlayIcon(){ $('tPlay').textContent = $('tVideo').paused ? '▶' : '❚❚'; }
+function thUpdateBar(){
+  const v = $('tVideo'), d = thDur(), t = thTime();
+  $('tTime').textContent = fmtClock(t) + ' / ' + (d ? fmtClock(d) : '--:--');
+  const p = d ? Math.max(0, Math.min(1, t / d)) : 0;
+  if (document.activeElement !== $('tSeek')){
+    $('tSeek').value = Math.round(p * 1000);
+    $('tSeek').style.setProperty('--p', (p * 100) + '%');
+  }
+  thSetPlayIcon();
+}
+function thTick(){
+  if ($('theater').hidden) return;
+  thUpdateBar();
+  const t = thTime();
+  let idx = -1;
+  for (let i = 0; i < TH.cues.length; i++){
+    const c = TH.cues[i];
+    if (t >= c.s && t < c.e + 0.08){ idx = i; break; }
+  }
+  TH.playing = idx;
+  const txt = idx >= 0 ? TH.cues[idx].t : '';
+  if ($('tSub').textContent !== txt) $('tSub').textContent = txt;
+  TH.raf = requestAnimationFrame(thTick);
+}
+function thShowUI(){
+  const th = $('theater');
+  if (th.hidden) return;
+  th.classList.remove('uiidle');
+  clearTimeout(TH.hideT);
+  TH.hideT = setTimeout(() => {
+    const v = $('tVideo');
+    if (!th.hidden && !v.paused && !TH.adjusting) th.classList.add('uiidle');
+  }, 2800);
+}
+function thOnPlay(){ thSetPlayIcon(); thShowUI(); }
+function thOnPause(){ thSetPlayIcon(); thShowUI(); }
+
+function thStartStream(file, mode, start, gen, autoplay){
+  if (gen !== TH.gen) return;
+  const v = $('tVideo');
+  TH.streaming = true;
+  TH.base = Math.max(0, start || 0);
+  TH.mode = mode || '';
+  TH.ready = false;
+  TH.autoplay = autoplay !== false;
+  v.onerror = () => {
+    if (gen !== TH.gen) return;
+    if (TH.mode === 'copy' && !TH.triedEnc){
+      TH.triedEnc = true;
+      thMsg('正在转码播放…');
+      thStartStream(file, 'encode', TH.base, gen, true);
+      return;
+    }
+    thMsg('这个视频浏览器播不了（编码可能太特殊，字幕文件不受影响）');
+  };
+  v.onloadedmetadata = () => { TH.ready = true; thMsg(''); thUpdateBar(); };
+  v.oncanplay = () => { if (TH.autoplay) v.play().catch(() => {}); };
+  v.onplay = thOnPlay;
+  v.onpause = thOnPause;
+  if (TH.base > 0) thMsg('正在从 ' + fmtClock(TH.base) + ' 开始播放…');
+  else thMsg('');
+  v.src = streamUrl(file, TH.mode, TH.base);
+  v.load();
+  if (TH.autoplay) v.play().catch(() => {});
+  thUpdateBar();
+  thShowUI();
+}
+
+function thSeek(t){
+  const d = thDur();
+  t = Math.max(0, Math.min(d > 1 ? d - 0.3 : t, t));
+  if (!TH.streaming && INLINE_RE.test(TH.file)){
+    $('tVideo').currentTime = Math.max(0, t);
+    thUpdateBar();
+  } else {
+    thStartStream(TH.file, TH.mode, t, TH.gen, true);
+  }
+}
+
+function thPlayDirect(file, gen){
+  if (gen !== TH.gen) return;
+  const v = $('tVideo');
+  TH.base = 0; TH.mode = ''; TH.ready = false; TH.streaming = false;
+  thMsg('');
+  v.onerror = () => {
+    if (gen !== TH.gen) return;
+    thMsg('正在转码播放…');
+    thPrepare(file, gen, true, thTime());
+  };
+  v.onloadedmetadata = () => { TH.ready = true; thUpdateBar(); };
+  v.oncanplay = () => {};
+  v.onplay = thOnPlay;
+  v.onpause = thOnPause;
+  v.src = '/api/video?file=' + encodeURIComponent(file);
+  v.play().catch(() => {});
+  thUpdateBar();
+  thShowUI();
+}
+
+async function thPrepare(file, gen, forceEncode, startAt){
+  if (gen !== TH.gen) return;
+  thMsg('正在准备视频…');
+  let r;
+  try { r = await post('/api/prepare', {file, mode: forceEncode ? 'encode' : ''}); }
+  catch(e){ if (gen === TH.gen) thMsg('播放失败：' + e); return; }
+  if (gen !== TH.gen) return;
+  if (r.error){ thMsg('无法播放：' + r.error); return; }
+  if (r.inline){ thPlayDirect(file, gen); return; }
+  TH.dur = r.dur || 0;
+  thStartStream(file, r.mode, startAt || 0, gen, true);
+}
+
+async function thLoadCues(gen){
+  let r = {};
+  try { r = await (await fetch('/api/cues?file=' + encodeURIComponent(TH.file))).json(); }
+  catch(e){}
+  if (gen !== TH.gen) return;
+  TH.cues = r.cues || [];
+  if (!TH.cues.length) $('tSub').textContent = '';
+}
+
+async function openTheater(v, artistName){
+  const gen = ++TH.gen;
+  const file = v.file;
+  TH.file = file; TH.row = v; TH.cues = []; TH.base = 0; TH.dur = 0; TH.mode = '';
+  TH.streaming = false; TH.playing = -2; TH.triedEnc = false; TH.adjusting = false;
+  const title = (v.title || '').trim() || (v.name || '').replace(/\.[^.]+$/, '');
+  $('tName').textContent = title;
+  $('tArtist').textContent = [artistName, v.srt ? '有字幕' : '无字幕'].filter(Boolean).join(' · ');
+  $('tSub').textContent = '';
+  $('tMsg').classList.remove('show');
+  $('tTime').textContent = '00:00 / --:--';
+  $('tSeek').value = 0;
+  $('tSeek').style.setProperty('--p', '0%');
+  const th = $('theater');
+  th.hidden = false;
+  th.classList.remove('uiidle');
+  thShowUI();
+  cancelAnimationFrame(TH.raf);
+  TH.raf = requestAnimationFrame(thTick);
+  const tv = $('tVideo');
+  tv.volume = Number($('tVol').value || 1);
+  tv.muted = false;
+  $('tMute').textContent = '🔊';
+  thLoadCues(gen);
+  if (INLINE_RE.test(file)) thPlayDirect(file, gen);
+  else thPrepare(file, gen, false, 0);
+}
+
+function thClose(){
+  const th = $('theater');
+  if (!th || th.hidden) return;
+  th.hidden = true;
+  if ($('mPrev').classList.contains('show')) closePreview();
+  TH.gen++;
+  cancelAnimationFrame(TH.raf);
+  clearTimeout(TH.hideT);
+  const v = $('tVideo');
+  v.pause();
+  v.onerror = null; v.onloadedmetadata = null; v.oncanplay = null;
+  v.onplay = null; v.onpause = null;
+  v.removeAttribute('src'); v.load();
+  th.hidden = true;
+  TH.file = ''; TH.cues = []; TH.base = 0; TH.streaming = false; TH.adjusting = false;
+  if (document.fullscreenElement === th) document.exitFullscreen().catch(() => {});
+  thMsg('');
+}
+
+function thFullscreen(){
+  const el = $('theater');
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+  thShowUI();
+}
+
+$('tAdjust').onclick = async () => {
+  if (!TH.file) return;
+  TH.adjusting = true;
+  const v = $('tVideo');
+  TH.wasPlaying = !v.paused;
+  v.pause();
+  thShowUI();
+  await openPreview(TH.file);
+};
+$('tClose').onclick = thClose;
+$('tFull').onclick = thFullscreen;
+$('tPlay').onclick = () => {
+  const v = $('tVideo');
+  if (v.paused) v.play().catch(() => {}); else v.pause();
+  thShowUI();
+};
+$('tMute').onclick = () => {
+  const v = $('tVideo');
+  v.muted = !v.muted;
+  $('tMute').textContent = v.muted ? '🔇' : '🔊';
+};
+$('tVol').addEventListener('input', e => {
+  const v = $('tVideo');
+  v.volume = Number(e.target.value);
+  v.muted = v.volume === 0;
+  $('tMute').textContent = v.muted ? '🔇' : '🔊';
+  e.target.style.setProperty('--p', (v.volume * 100) + '%');
+});
+$('tVol').style.setProperty('--p', '100%');
+$('tSeek').addEventListener('input', e => {
+  const d = thDur();
+  const t = d * e.target.value / 1000;
+  e.target.style.setProperty('--p', (e.target.value / 10) + '%');
+  if (d) $('tTime').textContent = fmtClock(t) + ' / ' + fmtClock(d);
+});
+$('tSeek').addEventListener('change', e => {
+  const d = thDur();
+  if (d) thSeek(d * e.target.value / 1000);
+});
+$('tVideo').addEventListener('click', () => {
+  const v = $('tVideo');
+  if (v.paused) v.play().catch(() => {}); else v.pause();
+  thShowUI();
+});
+$('tVideo').addEventListener('dblclick', thFullscreen);
+$('theater').addEventListener('mousemove', thShowUI);
+$('theater').addEventListener('touchstart', thShowUI, {passive: true});
+document.addEventListener('keydown', e => {
+  if ($('theater').hidden || e.defaultPrevented) return;
+  if ($('mPrev').classList.contains('show')) return;      // 调整窗开着时让它自己处理按键
+  if ($('mPick').classList.contains('show')) return;
+  const v = $('tVideo');
+  if (e.key === 'Escape'){ e.preventDefault(); thClose(); return; }
+  if (e.key === ' '){ e.preventDefault(); if (v.paused) v.play().catch(() => {}); else v.pause(); thShowUI(); return; }
+  if (e.key === 'ArrowLeft'){ e.preventDefault(); thSeek(thTime() - 5); thShowUI(); return; }
+  if (e.key === 'ArrowRight'){ e.preventDefault(); thSeek(thTime() + 5); thShowUI(); return; }
+  if (e.key === 'f' || e.key === 'F'){ thFullscreen(); return; }
+  if (e.key === 'm' || e.key === 'M'){ $('tMute').click(); return; }
+});
+
 /* ---- 初始化 ---- */
 loadCfg();
 $('btnStart').onclick = start;
@@ -1914,6 +2867,11 @@ document.addEventListener('pointerdown', e => {
   setTimeout(() => b.classList.remove('lit'), 560);
 }, {passive: true});
 
+(function(){
+  let v = 'lyrics';
+  try { v = localStorage.getItem('mvlyrics_view') || 'lyrics'; } catch(e){}
+  if (v === 'lib') switchView('lib');
+})();
 updateSelUI();
 loadState();
 </script>
