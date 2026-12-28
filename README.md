@@ -16,10 +16,10 @@
 
 ## 界面预览
 
-| 歌词字幕主界面 | 媒体库首页（最新 / 热门） |
+| 批量下载歌词主界面 | 媒体库首页 |
 | --- | --- |
 | ![歌词字幕主界面](docs/screenshots/01-lyrics.jpg) | ![媒体库首页](docs/screenshots/02-library-home.jpg) |
-| **歌手页（玻璃卡片 + 简介 + 中文名）** | **全屏播放器（双语字幕）** |
+| **歌手页（玻璃卡片 + 中文简介）** | **全屏播放器（双语字幕）** |
 | ![歌手页](docs/screenshots/04-artist-page.jpg) | ![全屏播放器](docs/screenshots/06-theater.jpg) |
 
 <p align="center">
