@@ -12,6 +12,7 @@ MV 歌词字幕自动下载 —— Web 版（给 Docker / 极空间用）
 import os
 import csv
 import io
+import html
 import json
 import time
 import re
@@ -479,6 +480,10 @@ def dir_listing(path):
 LIB_PATH = os.environ.get('MVS_LIBS') or os.path.join(HERE, 'libraries.json')
 PHOTO_DIR = os.environ.get('MVS_PHOTOS') or os.path.join(HERE, 'photo_cache')
 PHOTO_INDEX = os.path.join(PHOTO_DIR, 'index.json')
+PHOTO_CACHE_VER = 2          # 2: 加 QQ 音乐兜底 + 歌手简介缓存（旧的 miss 记录会自动重试）
+QQ_SINGER_SEARCH = 'https://shc.y.qq.com/soso/fcgi-bin/search_for_qq_cp'
+QQ_SINGER_PAGE = 'https://y.qq.com/n/ryqq/singer/'
+QQ_PIC_TMPL = 'https://y.gtimg.cn/music/photo_new/T001R300x300M000{}.jpg'
 PHOTO_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
             '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36')
 _photo_glock = threading.RLock()
@@ -607,39 +612,178 @@ def _pick_artist(name, artists):
     return best, best_sc
 
 
-def _fetch_artist_photo(name):
-    """搜网易云歌手并下载头像；返回 (图片字节, 歌手名) 或 (None, '')。"""
+def _artist_session():
+    import requests
+    s = requests.Session()
+    s.headers.update({'User-Agent': PHOTO_UA})
+    px = core.proxies() if hasattr(core, 'proxies') else None
+    if px:
+        s.proxies.update(px)
+    return s
+
+
+def _clean_html_text(s):
+    """QQ/网易云简介：去 HTML 标签，<p> 换行，清理空白。"""
+    s = str(s or '')
+    s = re.sub(r'(?is)</p\s*>\s*<p[^>]*>', '\n', s)
+    s = re.sub(r'(?i)<br\s*/?>', '\n', s)
+    s = re.sub(r'<[^>]+>', '', s)
+    s = html.unescape(s)
+    s = s.replace('\r\n', '\n').replace('\r', '\n')
+    s = re.sub(r'[ \t\f\v\u3000]+', ' ', s)
+    s = re.sub(r'\n\s*\n+', '\n', s)
+    return s.strip()[:6000]
+
+
+def _ne_pic_url(pic):
+    pic = pic or ''
+    if not pic:
+        return ''
+    return pic + ('&' if '?' in pic else '?') + 'param=420y420'
+
+
+def _download_pic(s, url, referer=None, timeout=12):
+    if not url:
+        return None
+    if url.startswith('http://'):
+        url = 'https://' + url[7:]
     try:
-        import requests
-        s = requests.Session()
-        s.headers.update({'User-Agent': PHOTO_UA, 'Referer': 'https://music.163.com/'})
-        px = core.proxies() if hasattr(core, 'proxies') else None
-        if px:
-            s.proxies.update(px)
-        chosen, best = None, 0
-        for q in _artist_variants(name):
-            try:
-                r = s.get('https://music.163.com/api/cloudsearch/pc',
-                          params={'s': q, 'type': 100, 'limit': 8, 'offset': 0}, timeout=8)
-                arts = ((r.json().get('result') or {}).get('artists') or [])
-            except Exception:
-                arts = []
-            a, sc = _pick_artist(name, arts)
-            if sc > best:
-                chosen, best = a, sc
-            if best >= 80:
-                break
-        if not chosen or best < 55 or not chosen.get('picUrl'):
-            return None, ''
-        pic = chosen['picUrl']
-        url = pic + ('&' if '?' in pic else '?') + 'param=420y420'
-        r = s.get(url, timeout=12)
+        hdr = {'Referer': referer} if referer else None
+        r = s.get(url, headers=hdr, timeout=timeout)
         if (r.status_code == 200 and len(r.content) > 1500 and
                 (r.headers.get('content-type') or '').startswith('image')):
-            return r.content, chosen.get('name') or ''
+            return r.content
     except Exception:
         pass
-    return None, ''
+    return None
+
+
+def _netease_resolve(s, name):
+    """搜网易云歌手，返回匹配到的歌手条目（含 id/name/picUrl）或 None。"""
+    chosen, best = None, 0
+    for q in _artist_variants(name):
+        try:
+            r = s.get('https://music.163.com/api/cloudsearch/pc',
+                      params={'s': q, 'type': 100, 'limit': 8, 'offset': 0},
+                      headers={'Referer': 'https://music.163.com/'}, timeout=8)
+            arts = ((r.json().get('result') or {}).get('artists') or [])
+        except Exception:
+            arts = []
+        a, sc = _pick_artist(name, arts)
+        if sc > best:
+            chosen, best = a, sc
+        if best >= 80:
+            break
+    if not chosen or best < 55:
+        return None
+    return chosen
+
+
+def _netease_bio(s, artist_id):
+    if not artist_id:
+        return ''
+    try:
+        r = s.get('https://music.163.com/api/artist/head/info/get',
+                  params={'id': artist_id}, headers={'Referer': 'https://music.163.com/'}, timeout=8)
+        a = ((r.json().get('data') or {}).get('artist') or {})
+        return _clean_html_text(a.get('briefDesc') or '')
+    except Exception:
+        return ''
+
+
+def _qq_singer_detail(s, mid):
+    """抓 QQ 音乐歌手页内嵌数据（简介 + 头像）。失败时返回空壳。"""
+    info = {'name': '', 'bio': '', 'pic': '', 'pmid': mid}
+    try:
+        r = s.get(QQ_SINGER_PAGE + mid, headers={'Referer': 'https://y.qq.com/'}, timeout=12)
+        t = r.text or ''
+        i = t.find('window.__INITIAL_DATA__')
+        if r.status_code != 200 or i < 0:
+            return info
+        j = t.find('{', i)
+        raw = re.sub(r'(:|,)\s*undefined', lambda m: m.group(1) + 'null', t[j:])
+        d, _ = json.JSONDecoder().raw_decode(raw)
+        sd = d.get('singerDetail') or {}
+        bi = sd.get('basic_info') or {}
+        ex = sd.get('ex_info') or {}
+        info['name'] = bi.get('name') or ''
+        info['pic'] = (sd.get('pic') or {}).get('pic') or ''
+        info['pmid'] = bi.get('singer_pmid') or mid
+        info['bio'] = (_clean_html_text(sd.get('descstr')) or
+                       _clean_html_text(ex.get('desc')) or
+                       _clean_html_text(sd.get('shortdesc')))
+    except Exception:
+        pass
+    return info
+
+
+def _qq_resolve(s, name):
+    """QQ 音乐兜底：先按歌搜出歌手（拿 mid），再抓歌手页拿头像和简介。"""
+    cands, seen = [], set()
+    for q in _artist_variants(name)[:3]:
+        try:
+            r = s.get(QQ_SINGER_SEARCH,
+                      params={'w': q, 'format': 'json', 'n': 10, 'p': 1, 't': 0,
+                              'remoteplace': 'txt.yqq.song', 'cr': 1, 'new_json': 1,
+                              'g_tk': 5381},
+                      headers={'Referer': 'https://y.qq.com/portal/player.html'}, timeout=10)
+            songs = (((r.json().get('data') or {}).get('song') or {}).get('list') or [])
+        except Exception:
+            songs = []
+        for x in songs:
+            for a in x.get('singer') or []:
+                mid, nm = a.get('mid'), a.get('name')
+                if not mid or not nm or mid in seen:
+                    continue
+                seen.add(mid)
+                cands.append({'name': nm, 'mid': mid, 'id': a.get('id')})
+        if not cands:
+            continue
+        a0, sc0 = _pick_artist(name, cands)
+        if a0 and sc0 >= 80:
+            break
+    if not cands:
+        return None
+    a, sc = _pick_artist(name, cands)
+    if not a or sc < 80:
+        return None
+    mid = a['mid']
+    info = _qq_singer_detail(s, mid)
+    data = _download_pic(s, info.get('pic') or '', referer='https://y.qq.com/')
+    if not data:
+        for m in (info.get('pmid'), mid):
+            if m:
+                data = _download_pic(s, QQ_PIC_TMPL.format(m), referer='https://y.qq.com/')
+                if data:
+                    break
+    return {'data': data, 'name': info.get('name') or a.get('name') or '',
+            'bio': info.get('bio') or '', 'mid': mid, 'id': a.get('id') or 0}
+
+
+def _fetch_artist_photo(name):
+    """网易云优先；匹配不到（或无图）用 QQ 音乐兜底。
+    返回 dict(data, artist, source, ne_id, bio) 或 None。"""
+    try:
+        s = _artist_session()
+        ne = _netease_resolve(s, name)
+        if ne:
+            data = _download_pic(s, _ne_pic_url(ne.get('picUrl')))
+            if data:
+                return {'data': data, 'artist': ne.get('name') or '', 'source': 'ne',
+                        'ne_id': ne.get('id') or 0, 'bio': ''}
+            q = _qq_resolve(s, name)
+            if q and q.get('data'):
+                return {'data': q['data'], 'artist': q.get('name') or ne.get('name') or '',
+                        'source': 'qq', 'ne_id': ne.get('id') or 0, 'bio': q.get('bio') or ''}
+            return {'data': None, 'artist': ne.get('name') or '', 'source': 'ne',
+                    'ne_id': ne.get('id') or 0, 'bio': ''}
+        q = _qq_resolve(s, name)
+        if q and q.get('data'):
+            return {'data': q['data'], 'artist': q.get('name') or '', 'source': 'qq',
+                    'ne_id': 0, 'bio': q.get('bio') or ''}
+    except Exception:
+        pass
+    return None
 
 
 def _photo_index():
@@ -667,30 +811,31 @@ def _photo_save_index():
             pass
 
 
+def _rec_photo_bytes(rec):
+    if not rec or rec.get('miss') or not rec.get('file'):
+        return None
+    fp = os.path.join(PHOTO_DIR, rec['file'])
+    try:
+        if os.path.isfile(fp) and os.path.getsize(fp) > 500:
+            with open(fp, 'rb') as f:
+                return f.read()
+    except Exception:
+        pass
+    return None
+
+
 def artist_photo(name, refresh=False):
-    """返回头像字节；没有就返回 None（并记 3 天 miss，别反复打扰上游）。"""
+    """返回头像字节；网易云匹配不到会自动试 QQ 音乐。没有就返回 None（记 3 天 miss）。"""
     if not name:
         return None
     idx = _photo_index()
-
-    def _read(rec):
-        if not rec or rec.get('miss') or not rec.get('file'):
-            return None
-        fp = os.path.join(PHOTO_DIR, rec['file'])
-        try:
-            if os.path.isfile(fp) and os.path.getsize(fp) > 500:
-                with open(fp, 'rb') as f:
-                    return f.read()
-        except Exception:
-            pass
-        return None
-
     if not refresh:
-        got = _read(idx.get(name))
+        got = _rec_photo_bytes(idx.get(name))
         if got:
             return got
         rec = idx.get(name)
-        if rec and rec.get('miss') and time.time() - float(rec.get('ts') or 0) < 3 * 86400:
+        if (rec and rec.get('miss') and rec.get('v') == PHOTO_CACHE_VER and
+                time.time() - float(rec.get('ts') or 0) < 3 * 86400):
             return None
 
     with _photo_glock:
@@ -698,33 +843,149 @@ def artist_photo(name, refresh=False):
     with nl:
         idx = _photo_index()
         rec = None if refresh else idx.get(name)
-        got = _read(rec)
+        got = _rec_photo_bytes(rec)
         if got:
             return got
-        if rec and rec.get('miss') and not refresh and \
-                time.time() - float(rec.get('ts') or 0) < 3 * 86400:
+        if (rec and rec.get('miss') and rec.get('v') == PHOTO_CACHE_VER and not refresh and
+                time.time() - float(rec.get('ts') or 0) < 3 * 86400):
             return None
-        data, artist_name = None, ''
+        res = None
         if _photo_sem.acquire(timeout=20):
             try:
-                data, artist_name = _fetch_artist_photo(name)
+                res = _fetch_artist_photo(name)
             finally:
                 _photo_sem.release()
+        old = idx.get(name) or {}
+        if res and res.get('data'):
+            data = res['data']
+            try:
+                os.makedirs(PHOTO_DIR, exist_ok=True)
+                fn = hashlib.sha1(name.encode('utf-8')).hexdigest()[:20] + '.jpg'
+                with open(os.path.join(PHOTO_DIR, fn), 'wb') as f:
+                    f.write(data)
+                nr = {'file': fn, 'artist': res.get('artist') or '',
+                      'source': res.get('source') or '', 'ts': time.time(),
+                      'miss': False, 'v': PHOTO_CACHE_VER}
+                if res.get('ne_id'):
+                    nr['ne_id'] = res['ne_id']
+                bio = res.get('bio') or ''
+                if bio:
+                    nr.update({'bio': bio, 'bio_source': res.get('source') or '',
+                               'bio_ts': time.time(), 'bio_v': PHOTO_CACHE_VER})
+                elif old.get('bio'):
+                    for k in ('bio', 'bio_source', 'bio_ts', 'bio_v'):
+                        if k in old:
+                            nr[k] = old[k]
+                idx[name] = nr
+                _photo_save_index()
+            except Exception:
+                pass
+            return data
+        nr = {'file': '', 'artist': (res or {}).get('artist') or '',
+              'ts': time.time(), 'miss': True, 'v': PHOTO_CACHE_VER}
+        if res and res.get('ne_id'):
+            nr['ne_id'] = res['ne_id']
+        if res and res.get('bio'):
+            nr.update({'bio': res['bio'], 'bio_source': res.get('source') or '',
+                       'bio_ts': time.time(), 'bio_v': PHOTO_CACHE_VER})
+        elif old.get('bio'):
+            for k in ('bio', 'bio_source', 'bio_ts', 'bio_v'):
+                if k in old:
+                    nr[k] = old[k]
+        idx[name] = nr
+        _photo_save_index()
+        return None
+
+
+def artist_profile(name, refresh=False):
+    """歌手简介：网易云优先，没有（或匹配不到）用 QQ 音乐补资料和照片。"""
+    if not name:
+        return {'bio': '', 'bio_source': '', 'artist': '', 'source': ''}
+
+    def _cached(rec):
+        if (rec and rec.get('bio_v') == PHOTO_CACHE_VER and rec.get('bio_ts') and not refresh and
+                time.time() - float(rec.get('bio_ts') or 0) < 14 * 86400):
+            return {'bio': rec.get('bio') or '', 'bio_source': rec.get('bio_source') or '',
+                    'artist': rec.get('artist') or '', 'source': rec.get('source') or ''}
+        return None
+
+    hit = _cached(_photo_index().get(name))
+    if hit:
+        return hit
+    with _photo_glock:
+        nl = _photo_nlocks.setdefault(name, threading.Lock())
+    with nl:
+        idx = _photo_index()
+        rec = dict(idx.get(name) or {})
+        hit = _cached(rec)
+        if hit:
+            return hit
+        try:
+            s = _artist_session()
+        except Exception:
+            return {'bio': '', 'bio_source': '', 'artist': rec.get('artist') or '',
+                    'source': rec.get('source') or ''}
+        bio, bio_source = '', ''
+        artist = rec.get('artist') or ''
+        source = rec.get('source') or ''
+        ne_id = rec.get('ne_id') or 0
+        data = None
+        have_photo = bool(_rec_photo_bytes(rec))
+        if not ne_id:
+            ne = _netease_resolve(s, name)
+            if ne:
+                ne_id = ne.get('id') or 0
+                artist = ne.get('name') or artist
+                if not have_photo:
+                    data = _download_pic(s, _ne_pic_url(ne.get('picUrl')))
+                    if data:
+                        source = 'ne'
+        if ne_id:
+            bio = _netease_bio(s, ne_id)
+            if bio:
+                bio_source = 'ne'
+        if len(bio) < 80 or (not have_photo and not data):
+            q = _qq_resolve(s, name)
+            if q:
+                qb = q.get('bio') or ''
+                if len(qb) > len(bio):
+                    bio = qb
+                    bio_source = 'qq'
+                if not artist and q.get('name'):
+                    artist = q.get('name')
+                if not have_photo and not data and q.get('data'):
+                    data = q['data']
+                    source = 'qq'
+                    artist = q.get('name') or artist
         if data:
             try:
                 os.makedirs(PHOTO_DIR, exist_ok=True)
                 fn = hashlib.sha1(name.encode('utf-8')).hexdigest()[:20] + '.jpg'
                 with open(os.path.join(PHOTO_DIR, fn), 'wb') as f:
                     f.write(data)
-                idx[name] = {'file': fn, 'artist': artist_name,
-                             'ts': time.time(), 'miss': False}
-                _photo_save_index()
+                rec['file'] = fn
+                rec['miss'] = False
+                rec['ts'] = time.time()
+                rec['v'] = PHOTO_CACHE_VER
             except Exception:
                 pass
-            return data
-        idx[name] = {'file': '', 'artist': '', 'ts': time.time(), 'miss': True}
+        if artist:
+            rec['artist'] = artist
+        if source:
+            rec['source'] = source
+        if ne_id:
+            rec['ne_id'] = ne_id
+        rec['bio'] = bio
+        rec['bio_source'] = bio_source
+        rec['bio_ts'] = time.time()
+        rec['bio_v'] = PHOTO_CACHE_VER
+        if rec.get('file'):
+            rec['miss'] = False
+            rec['v'] = PHOTO_CACHE_VER
+        idx[name] = rec
         _photo_save_index()
-        return None
+        return {'bio': bio, 'bio_source': bio_source, 'artist': artist,
+                'source': rec.get('source') or ''}
 
 
 _prefetch_lock = threading.Lock()
@@ -746,7 +1007,8 @@ def prefetch_photos(lid, names):
                     fp = os.path.join(PHOTO_DIR, rec.get('file') or '')
                     if rec.get('file') and os.path.isfile(fp):
                         continue
-                    if rec.get('miss') and time.time() - float(rec.get('ts') or 0) < 3 * 86400:
+                    if rec.get('miss') and rec.get('v') == PHOTO_CACHE_VER and \
+                            time.time() - float(rec.get('ts') or 0) < 3 * 86400:
                         continue
                 artist_photo(n)
         except Exception:
@@ -776,6 +1038,73 @@ def photo_placeholder(name):
         'font-family="Microsoft YaHei,PingFang SC,Arial,sans-serif" '
         f'fill="rgba(255,255,255,.82)">{ch}</text></svg>')
     return svg.encode('utf-8')
+
+
+# ---- Emby 音乐视频资料：每位歌手目录写 cover.jpg，每个视频旁写同名 .nfo ----
+
+def export_emby_meta(lib, artist_name=''):
+    base = (lib or {}).get('path') or ''
+    if not base or not os.path.isdir(base):
+        return {'ok': False, 'error': '媒体库目录不存在'}
+    if artist_name:
+        if os.path.basename(artist_name) != artist_name or artist_name in ('.', '..'):
+            return {'ok': False, 'error': '名称不合法'}
+        folder = os.path.join(base, artist_name)
+        if not os.path.isdir(folder):
+            return {'ok': False, 'error': '歌手文件夹不存在'}
+        folders = [(artist_name, folder)]
+        fetch_photo = True
+    else:
+        folders = []
+        try:
+            for n in sorted(os.listdir(base), key=lambda s: s.lower()):
+                if n.startswith('.') or n.startswith('@'):
+                    continue
+                p = os.path.join(base, n)
+                if os.path.isdir(p):
+                    folders.append((n, p))
+        except OSError as e:
+            return {'ok': False, 'error': str(e)}
+        fetch_photo = False
+    stats = {'ok': True, 'artists': 0, 'covers': 0, 'covers_skipped': 0, 'nfos': 0, 'nfo_failed': 0}
+    for aname, folder in folders:
+        stats['artists'] += 1
+        cover_bp = b''
+        if fetch_photo:
+            try:
+                cover_bp = artist_photo(aname) or b''
+            except Exception:
+                cover_bp = b''
+        if not cover_bp:
+            cover_bp = _rec_photo_bytes(_photo_index().get(aname)) or b''
+        if cover_bp:
+            try:
+                with open(os.path.join(folder, 'cover.jpg'), 'wb') as f:
+                    f.write(cover_bp)
+                stats['covers'] += 1
+            except Exception:
+                stats['covers_skipped'] += 1
+        else:
+            stats['covers_skipped'] += 1
+        try:
+            vids = core.collect_videos(folder, True)
+        except Exception:
+            vids = []
+        for v in vids:
+            try:
+                _, title = core.parse_media_name(v)
+                title = (title or os.path.splitext(os.path.basename(v))[0]).strip()
+                txt = ('<?xml version="1.0" encoding="utf-8"?>\n'
+                       '<musicvideo>\n'
+                       f'  <title>{html.escape(title)}</title>\n'
+                       f'  <artist>{html.escape(aname)}</artist>\n'
+                       '</musicvideo>\n')
+                with open(os.path.splitext(v)[0] + '.nfo', 'w', encoding='utf-8', newline='\n') as f:
+                    f.write(txt)
+                stats['nfos'] += 1
+            except Exception:
+                stats['nfo_failed'] += 1
+    return stats
 
 
 # ---- MV 封面缩略图：抽一帧缓存到 photo_cache/thumbs ----
@@ -1015,6 +1344,26 @@ class Handler(BaseHTTPRequestHandler):
                                'total_videos': sum(a['videos'] for a in artists),
                                'artists': artists})
 
+        if path == '/api/library_hot':
+            lib = find_lib((q.get('id') or [''])[0])
+            if not lib:
+                return self._json({'error': '媒体库不存在'}, 404)
+            if not os.path.isdir(lib['path']):
+                return self._json({'error': '目录不存在或不在允许范围：' + lib['path']}, 400)
+            try:
+                limit = max(4, min(int((q.get('limit') or ['12'])[0]), 30))
+            except Exception:
+                limit = 12
+            all_art = library_artists(lib)
+            skip = {'其他', '其它', '其他歌手', '其它歌手', '杂项', '未分类', '未知', 'unknown',
+                    'other', 'others', 'misc', '合集'}
+            hot = [a for a in all_art if (a.get('name') or '').strip().lower() not in skip]
+            hot.sort(key=lambda a: (-(a.get('videos') or 0), a.get('name') or ''))
+            hot = ([a for a in hot if (a.get('videos') or 0) > 0] or hot)[:limit]
+            prefetch_photos(lib.get('id') or lib.get('path'), [a['name'] for a in hot])
+            return self._json({'ok': True, 'lib': {'id': lib.get('id'), 'name': lib.get('name')},
+                               'artists': hot})
+
         if path == '/api/library_artist':
             lib = find_lib((q.get('id') or [''])[0])
             if not lib:
@@ -1061,6 +1410,13 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(svg)
             return
+
+        if path == '/api/artist_info':
+            name = (q.get('name') or [''])[0].strip()
+            if not name:
+                return self._json({'error': '缺少 name'}, 400)
+            info = artist_profile(name, bool(q.get('refresh')))
+            return self._json({'ok': True, 'name': name, **info})
 
         if path == '/api/thumb':
             f = safe_path((q.get('file') or [''])[0]) or ''
@@ -1125,6 +1481,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({'ok': True})
         if u.path == '/api/libs':
             return self._libs_post(body)
+        if u.path == '/api/emby_export':
+            lib = find_lib((body.get('id') or '').strip())
+            if not lib:
+                return self._json({'ok': False, 'error': '媒体库不存在'}, 404)
+            return self._json(export_emby_meta(lib, (body.get('name') or '').strip()))
         return self._json({'error': 'not found'}, 404)
 
     # --- 媒体库管理 ---
