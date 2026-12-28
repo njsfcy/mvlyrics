@@ -662,17 +662,17 @@
   .lsec .lexp{margin-left:auto;min-height:30px;padding:0 12px;font-size:12px;border-radius:9px;flex:none}
   .lsec .lexp::before{display:none}
   .lsec .lexp:hover{background:rgba(255,255,255,.10)}
-  /* 首页：每个库「库名 / 最新 / 热门」同一排，下面两列卡片 */
-  .hrowsec{display:grid;grid-template-columns:minmax(132px,auto) minmax(0,1fr) minmax(0,1fr);
-        column-gap:20px;row-gap:0;align-items:start;margin-top:26px}
-  .hrowhead{display:flex;flex-direction:row;align-items:baseline;gap:9px;padding-top:1px;min-width:0;
-        white-space:nowrap}
-  .hrowhead h3{margin:0;font-size:16.5px;font-weight:700;letter-spacing:.2px;color:#eef2f9;
-        white-space:nowrap;cursor:pointer}
+  /* 首页：每个库一行标题「库名 / 最新 / 热门 / 查看全部」，下面两列卡片 */
+  .hrowsec{--ncol:132px;--hgap:20px;display:flex;flex-direction:column;margin-top:26px}
+  .hrowhead{position:relative;display:flex;align-items:baseline;gap:var(--hgap);min-width:0}
+  .hrowhead h3{flex:0 0 var(--ncol);min-width:0;margin:0;font-size:16.5px;font-weight:700;letter-spacing:.2px;
+        color:#eef2f9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
   .hrowhead h3:hover{color:#fff}
-  .hrowhead .hmore{font-size:16px;line-height:1;font-weight:600;color:#7f8da3;cursor:pointer;
-        padding:0 1px;white-space:nowrap}
+  .hrowhead .hmore{position:absolute;right:0;top:1px;font-size:12.5px;font-weight:600;color:#8fa3c4;
+        cursor:pointer;white-space:nowrap;letter-spacing:.3px}
   .hrowhead .hmore:hover{color:#bcd2ff}
+  .hrowhead .hsub{flex:1 1 0;min-width:0}
+  .hbody{display:flex;gap:var(--hgap);padding-left:calc(var(--ncol) + var(--hgap));min-width:0}
   .hscroll{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:12px;
         padding:4px 2px 10px;margin:0 -2px}
   .hcard{min-width:0;display:flex;flex-direction:column;gap:7px;cursor:pointer;
@@ -685,12 +685,12 @@
   .hcard .am{display:flex;align-items:center;gap:6px;padding:0 2px;margin-top:-2px;font-size:11.5px;color:#8793a6}
   .hhot{display:inline-block;font-size:10px;line-height:1.6;padding:0 5px;border-radius:5px;margin-left:5px;
         color:#ffd9a8;background:rgba(255,150,60,.16);border:1px solid rgba(255,170,80,.32);vertical-align:1px}
-  .hcol{min-width:0}
+  .hcol{flex:1 1 0;min-width:0}
   .hsub{display:flex;align-items:center;gap:7px;margin:0 2px 9px;font-size:12.5px;font-weight:600;
-        color:#aebbd0;letter-spacing:.4px}
+        color:#aebbd0;letter-spacing:.4px;white-space:nowrap;min-width:0}
   .hsub::before{content:"";width:3px;height:12px;border-radius:2px;background:linear-gradient(#7aa8ff,#9b6bff)}
-  .hcol.lat .hsub::before{background:linear-gradient(#5be0b0,#3fb6ff)}
-  .hcol.fan .hsub::before{background:linear-gradient(#ffb15c,#ff6b81)}
+  .hsub.lat::before{background:linear-gradient(#5be0b0,#3fb6ff)}
+  .hsub.fan::before{background:linear-gradient(#ffb15c,#ff6b81)}
   .libgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:18px 16px}
   .libcard{cursor:pointer;outline:none;border-radius:14px}
   .lcimg{position:relative;aspect-ratio:16/7;border-radius:14px;overflow:hidden;
@@ -878,8 +878,7 @@
   .theater.uiidle .ttop,.theater.uiidle .tbottom{opacity:0;pointer-events:none}
 
   @media (max-width:980px){
-    .hrowsec{grid-template-columns:1fr;row-gap:16px}
-    .hrowhead{flex-direction:row;align-items:baseline;gap:12px;padding-top:0}
+    .hrowsec{--ncol:100px;--hgap:14px}
   }
   @media (max-width:720px){
     .libroot .lhead{display:flex;flex-wrap:wrap;padding:8px 10px;gap:7px;min-height:50px}
@@ -896,8 +895,12 @@
     .lsec .lexp{padding:0 9px;font-size:11.5px;min-height:28px}
     .libgrid{grid-template-columns:1fr;gap:16px 10px}
     .lcname{font-size:20px}
-    .hrowsec{margin-top:20px}
-    .hrowhead h3{font-size:14px}
+    .hrowsec{--ncol:auto;--hgap:10px;margin-top:20px}
+    .hrowhead{gap:12px}
+    .hrowhead h3{flex:0 1 auto;font-size:14px}
+    .hrowhead .hmore{font-size:11.5px;top:2px}
+    .hbody{padding-left:0;gap:12px}
+    .hsub{font-size:11.5px;gap:5px}
     .hscroll{gap:10px;padding-bottom:8px}
     .hcard .an{font-size:12px}
     .hcard .am{font-size:10.5px}
@@ -2467,32 +2470,42 @@ function renderLibHome(){
     card.onkeydown = ev => { if (ev.key === 'Enter'){ ev.preventDefault(); card.click(); } };
     frag.appendChild(card);
 
-    // 每个库下面两列：最新 / 热门
+    // 每个库下面一行标题「库名 / 最新 / 热门 / 查看全部」+ 两列卡片
     const sec = document.createElement('section');
     sec.className = 'hrowsec';
+    const openAll = () => { LIB.home = false; LIB.cur = l.id; renderLibTabs(); openLib(l.id); };
     const head = document.createElement('div');
     head.className = 'hrowhead';
     const h3 = document.createElement('h3');
     h3.textContent = l.name;
     h3.title = '查看全部';
+    h3.onclick = openAll;
+    const latHead = document.createElement('div');
+    latHead.className = 'hsub lat';
+    latHead.textContent = '最新';
+    const fanHead = document.createElement('div');
+    fanHead.className = 'hsub fan';
+    fanHead.textContent = '热门';
     const more = document.createElement('span');
     more.className = 'hmore';
-    more.textContent = '>';
+    more.textContent = '查看全部 ›';
     more.title = '查看全部';
-    more.onclick = () => { LIB.home = false; LIB.cur = l.id; renderLibTabs(); openLib(l.id); };
-    h3.onclick = more.onclick;
-    head.append(h3, more);
+    more.onclick = openAll;
+    head.append(h3, latHead, fanHead, more);
     const colLat = document.createElement('div');
     colLat.className = 'hcol lat';
-    colLat.innerHTML = '<div class="hsub">最新</div><div class="hscroll">' +
+    colLat.innerHTML = '<div class="hscroll">' +
       Array.from({length: 4}, () =>
         '<div class="hcard"><div class="aphoto loading"></div><div class="an">&nbsp;</div></div>').join('') + '</div>';
     const colFan = document.createElement('div');
     colFan.className = 'hcol fan';
-    colFan.innerHTML = '<div class="hsub">热门</div><div class="hscroll">' +
+    colFan.innerHTML = '<div class="hscroll">' +
       Array.from({length: 4}, () =>
         '<div class="hcard"><div class="aphoto loading"></div><div class="an">&nbsp;</div></div>').join('') + '</div>';
-    sec.append(head, colLat, colFan);
+    const body = document.createElement('div');
+    body.className = 'hbody';
+    body.append(colLat, colFan);
+    sec.append(head, body);
     rowsBox.appendChild(sec);
     if (!l.missing) loadHotRow(l, sec, token);
   });
@@ -2566,6 +2579,13 @@ function fillHotCol(box, list, l, kind){
   box.appendChild(frag);
 }
 
+function dropHotCol(sec, kind){
+  const c = sec.querySelector('.hcol.' + kind);
+  if (c) c.remove();
+  const t = sec.querySelector('.hrowhead .hsub.' + kind);
+  if (t) t.remove();
+}
+
 async function loadHotRow(l, sec, token, tries){
   sec._lib = l;
   const n = hotColCount(sec);
@@ -2580,9 +2600,9 @@ async function loadHotRow(l, sec, token, tries){
   const latList = (r.latest || []).slice(0, n);
   if (!fanList.length && !latList.length && !r.warming){ sec.remove(); return; }
   if (latList.length && latBox) fillHotCol(latBox, latList, l, 'lat');
-  else if (latBox && !r.warming) latBox.closest('.hcol').remove();
+  else if (latBox && !r.warming) dropHotCol(sec, 'lat');
   if (fanList.length && fanBox) fillHotCol(fanBox, fanList, l, 'fan');
-  else if (fanBox && !r.warming) fanBox.closest('.hcol').remove();
+  else if (fanBox && !r.warming) dropHotCol(sec, 'fan');
   // 热度还在后台查：过几秒再拉一次，等排序稳定
   if (r.warming && (tries || 0) < 30){
     clearTimeout(sec._wt);
