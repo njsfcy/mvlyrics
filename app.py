@@ -491,6 +491,19 @@ _photo_nlocks = {}
 _photo_sem = threading.Semaphore(4)
 _photo_idx = None
 
+# ---- 歌手热度：QQ 音乐歌手页的「关注数」（concernNum）----
+POP_FILE = os.path.join(PHOTO_DIR, 'popularity.json')
+POP_TTL = 14 * 86400
+POP_MISS_TTL = 3 * 86400
+POP_SOFT_TTL = 600           # 页面抓取失败（非查无此人）只等 10 分钟就重试
+POP_VER = 2                  # 2: 记录里加中文名 cn
+_pop_lock = threading.RLock()
+_pop_nlocks = {}
+_pop_sem = threading.Semaphore(6)
+_pop_cache = None
+_pop_warming = set()
+_pop_warm_last = {}
+
 
 def load_libs():
     try:
@@ -542,6 +555,38 @@ def count_videos(folder):
         except OSError:
             pass
     return n
+
+
+def latest_video_mtime(folder):
+    """目录里最新一个视频文件的修改时间（没有视频返回 0）。"""
+    newest = 0.0
+    videos = 0
+    try:
+        with os.scandir(folder) as it:
+            for e in it:
+                if e.name.startswith('.'):
+                    continue
+                try:
+                    if e.is_file() and e.name.lower().endswith(core.VIDEO_EXT):
+                        videos += 1
+                        newest = max(newest, e.stat().st_mtime)
+                except OSError:
+                    pass
+    except OSError:
+        return 0.0
+    if videos == 0:
+        try:
+            for root, dirs, files in os.walk(folder):
+                dirs[:] = [d for d in dirs if not d.startswith('.')]
+                for f in files:
+                    if f.lower().endswith(core.VIDEO_EXT):
+                        try:
+                            newest = max(newest, os.path.getmtime(os.path.join(root, f)))
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+    return newest
 
 
 def library_artists(lib):
@@ -691,9 +736,28 @@ def _netease_bio(s, artist_id):
         return ''
 
 
+def _parse_cn_name(bio):
+    """从 QQ 歌手资料里抠中文名：优先「中文名：」，没有就取别名里的中文（如 BLACKPINK -> 粉墨）。"""
+    txt = bio or ''
+    m = re.search(r'中文名\s*[:：]\s*([^\n，,；;、/（(]{1,24})', txt)
+    if m:
+        cn = m.group(1).strip()
+        if cn:
+            return cn
+    m = re.search(r'别名\s*[:：]\s*([^\n/]{1,80})', txt)
+    if m:
+        for part in re.split(r'[、，,；;]', m.group(1)):
+            p = part.strip()
+            if (2 <= len(p) <= 12 and re.search(r'[\u4e00-\u9fff]', p) and
+                    not re.search(r'[A-Za-z0-9]', p)):
+                return p
+    return ''
+
+
 def _qq_singer_detail(s, mid):
-    """抓 QQ 音乐歌手页内嵌数据（简介 + 头像）。失败时返回空壳。"""
-    info = {'name': '', 'bio': '', 'pic': '', 'pmid': mid}
+    """抓 QQ 音乐歌手页内嵌数据（简介 + 头像 + 关注数）。失败时返回空壳。"""
+    info = {'name': '', 'bio': '', 'pic': '', 'pmid': mid, 'ok': False, 'cn': '',
+            'concern': 0, 'songs': 0, 'albums': 0, 'mvs': 0}
     try:
         r = s.get(QQ_SINGER_PAGE + mid, headers={'Referer': 'https://y.qq.com/'}, timeout=12)
         t = r.text or ''
@@ -706,19 +770,29 @@ def _qq_singer_detail(s, mid):
         sd = d.get('singerDetail') or {}
         bi = sd.get('basic_info') or {}
         ex = sd.get('ex_info') or {}
+        if not bi.get('name'):
+            return info
+        info['ok'] = True
         info['name'] = bi.get('name') or ''
         info['pic'] = (sd.get('pic') or {}).get('pic') or ''
         info['pmid'] = bi.get('singer_pmid') or mid
         info['bio'] = (_clean_html_text(sd.get('descstr')) or
                        _clean_html_text(ex.get('desc')) or
                        _clean_html_text(sd.get('shortdesc')))
+        info['cn'] = _parse_cn_name(info['bio'])
+        for k, src in (('concern', 'concernNum'), ('songs', 'songTotalNum'),
+                       ('albums', 'albumTotalNum'), ('mvs', 'mvTotalNum')):
+            try:
+                info[k] = int(sd.get(src) or 0)
+            except Exception:
+                info[k] = 0
     except Exception:
         pass
     return info
 
 
-def _qq_resolve(s, name):
-    """QQ 音乐兜底：先按歌搜出歌手（拿 mid），再抓歌手页拿头像和简介。"""
+def _qq_search_cands(s, name):
+    """QQ 音乐按歌搜歌手候选（用于匹配 mid）。"""
     cands, seen = [], set()
     for q in _artist_variants(name)[:3]:
         try:
@@ -742,6 +816,12 @@ def _qq_resolve(s, name):
         a0, sc0 = _pick_artist(name, cands)
         if a0 and sc0 >= 80:
             break
+    return cands
+
+
+def _qq_resolve(s, name):
+    """QQ 音乐兜底：先按歌搜出歌手（拿 mid），再抓歌手页拿头像和简介。"""
+    cands = _qq_search_cands(s, name)
     if not cands:
         return None
     a, sc = _pick_artist(name, cands)
@@ -897,6 +977,27 @@ def artist_photo(name, refresh=False):
         return None
 
 
+def _artist_cn(name):
+    """外国歌手的中文名（来自 QQ 歌手资料）；没有或和原名一样就返回空。"""
+    if not name or re.search(r'[\u4e00-\u9fff]', name):
+        return ''
+    cn = ''
+    try:
+        rec = pop_cached(name)
+        cn = (rec or {}).get('cn') or ''
+        if not cn:
+            pr = popularity(name)
+            cn = (pr or {}).get('cn') or ''
+    except Exception:
+        cn = ''
+    cn = (cn or '').strip()
+    if not cn or _norm_artist(cn) == _norm_artist(name):
+        return ''
+    if re.search(r'[A-Za-z0-9]', cn) and not re.search(r'[\u4e00-\u9fff]', cn):
+        return ''
+    return cn
+
+
 def artist_profile(name, refresh=False):
     """歌手简介：网易云优先，没有（或匹配不到）用 QQ 音乐补资料和照片。"""
     if not name:
@@ -911,6 +1012,7 @@ def artist_profile(name, refresh=False):
 
     hit = _cached(_photo_index().get(name))
     if hit:
+        hit['cn'] = _artist_cn(name)
         return hit
     with _photo_glock:
         nl = _photo_nlocks.setdefault(name, threading.Lock())
@@ -919,12 +1021,13 @@ def artist_profile(name, refresh=False):
         rec = dict(idx.get(name) or {})
         hit = _cached(rec)
         if hit:
+            hit['cn'] = _artist_cn(name)
             return hit
         try:
             s = _artist_session()
         except Exception:
             return {'bio': '', 'bio_source': '', 'artist': rec.get('artist') or '',
-                    'source': rec.get('source') or ''}
+                    'source': rec.get('source') or '', 'cn': _artist_cn(name)}
         bio, bio_source = '', ''
         artist = rec.get('artist') or ''
         source = rec.get('source') or ''
@@ -985,7 +1088,7 @@ def artist_profile(name, refresh=False):
         idx[name] = rec
         _photo_save_index()
         return {'bio': bio, 'bio_source': bio_source, 'artist': artist,
-                'source': rec.get('source') or ''}
+                'source': rec.get('source') or '', 'cn': _artist_cn(name)}
 
 
 _prefetch_lock = threading.Lock()
@@ -1018,6 +1121,155 @@ def prefetch_photos(lid, names):
                 _prefetching.discard(lid)
 
     threading.Thread(target=run, daemon=True, name='photo-prefetch').start()
+
+
+def _pop_load():
+    global _pop_cache
+    with _pop_lock:
+        if _pop_cache is None:
+            try:
+                with open(POP_FILE, 'r', encoding='utf-8') as f:
+                    d = json.load(f)
+                _pop_cache = d if isinstance(d, dict) else {}
+            except Exception:
+                _pop_cache = {}
+        return _pop_cache
+
+
+def _pop_save():
+    with _pop_lock:
+        try:
+            os.makedirs(PHOTO_DIR, exist_ok=True)
+            tmp = POP_FILE + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(_pop_cache or {}, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, POP_FILE)
+        except Exception:
+            pass
+
+
+def _fetch_popularity(name):
+    """QQ 音乐歌手页的粉丝数（关注数 concernNum）当热度；匹配不到返回 None。"""
+    try:
+        s = _artist_session()
+        cands = _qq_search_cands(s, name)
+        if not cands:
+            return None
+        a, sc = _pick_artist(name, cands)
+        if not a or sc < 80:
+            return None
+        info = {}
+        for attempt in range(3):
+            info = _qq_singer_detail(s, a['mid'])
+            if info.get('ok'):
+                break
+            time.sleep(0.6 + attempt * 0.7)          # 页面偶发抽风，重试两次
+        if not info.get('ok'):
+            return {'transient': True}
+        if not info.get('concern'):
+            return None
+        return {'score': int(info.get('concern') or 0),
+                'songs': int(info.get('songs') or 0),
+                'artist': info.get('name') or a.get('name') or '',
+                'cn': info.get('cn') or '',
+                'mid': a['mid']}
+    except Exception:
+        return {'transient': True}
+
+
+def _pop_fresh(rec, now=None):
+    """rec 是否还在有效期内。soft miss（页面抓取失败）只留 10 分钟就重试。"""
+    if not rec or rec.get('v') != POP_VER:
+        return False
+    now = now or time.time()
+    age = now - float(rec.get('ts') or 0)
+    if rec.get('miss'):
+        return age < (POP_SOFT_TTL if rec.get('soft') else POP_MISS_TTL)
+    return bool(rec.get('score')) and age < POP_TTL
+
+
+def popularity(name, refresh=False):
+    """返回 {score, songs, artist, mid} 或 None；结果缓存 14 天。"""
+    if not name:
+        return None
+    rec = _pop_load().get(name)
+    if not refresh and rec:
+        if rec.get('miss'):
+            if _pop_fresh(rec):
+                return None
+        elif _pop_fresh(rec):
+            return rec
+    with _pop_lock:
+        nl = _pop_nlocks.setdefault(name, threading.Lock())
+    with nl:
+        cache = _pop_load()
+        rec = cache.get(name)
+        if not refresh and rec:
+            if rec.get('miss'):
+                if _pop_fresh(rec):
+                    return None
+            elif _pop_fresh(rec):
+                return rec
+        res = None
+        if _pop_sem.acquire(timeout=20):
+            try:
+                res = _fetch_popularity(name)
+            finally:
+                _pop_sem.release()
+        if res and res.get('score'):
+            cache[name] = {'score': int(res['score']), 'songs': int(res.get('songs') or 0),
+                           'artist': res.get('artist') or '', 'cn': res.get('cn') or '',
+                           'mid': res.get('mid') or '',
+                           'ts': time.time(), 'miss': False, 'v': POP_VER}
+            _pop_save()
+            return cache[name]
+        if res and res.get('transient'):
+            cache[name] = {'score': 0, 'ts': time.time(), 'miss': True, 'soft': True, 'v': POP_VER}
+        else:
+            cache[name] = {'score': 0, 'ts': time.time(), 'miss': True, 'v': POP_VER}
+        _pop_save()
+        return None
+
+
+def pop_cached(name):
+    rec = _pop_load().get(name)
+    if rec and not rec.get('miss') and rec.get('score'):
+        return rec
+    return None
+
+
+def warm_popularity(lid, names):
+    """后台把这个库还没查过热度的歌手慢慢查一遍（限并发，缓存落盘后只查新增）。"""
+    with _pop_lock:
+        if lid in _pop_warming or not names:
+            return
+        if time.time() - float(_pop_warm_last.get(lid) or 0) < 30:
+            return
+        _pop_warming.add(lid)
+        _pop_warm_last[lid] = time.time()
+    names = list(names)
+
+    def run():
+        try:
+            cache = _pop_load()
+            todo = []
+            now = time.time()
+            for n in names:
+                rec = cache.get(n)
+                if rec and _pop_fresh(rec, now) and not rec.get('soft'):
+                    continue
+                todo.append(n)
+            if todo:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=5) as ex:
+                    list(ex.map(popularity, todo))
+        except Exception:
+            pass
+        finally:
+            with _pop_lock:
+                _pop_warming.discard(lid)
+
+    threading.Thread(target=run, daemon=True, name='pop-warm').start()
 
 
 def photo_placeholder(name):
@@ -1357,12 +1609,48 @@ class Handler(BaseHTTPRequestHandler):
             all_art = library_artists(lib)
             skip = {'其他', '其它', '其他歌手', '其它歌手', '杂项', '未分类', '未知', 'unknown',
                     'other', 'others', 'misc', '合集'}
-            hot = [a for a in all_art if (a.get('name') or '').strip().lower() not in skip]
-            hot.sort(key=lambda a: (-(a.get('videos') or 0), a.get('name') or ''))
-            hot = ([a for a in hot if (a.get('videos') or 0) > 0] or hot)[:limit]
-            prefetch_photos(lib.get('id') or lib.get('path'), [a['name'] for a in hot])
+            pool = [a for a in all_art if (a.get('name') or '').strip().lower() not in skip]
+            if not pool:
+                pool = list(all_art)
+            cands = [a for a in pool if (a.get('videos') or 0) > 0] or pool
+            lid = lib.get('id') or lib.get('path')
+            warm_popularity(lid, [a['name'] for a in cands])
+            now = time.time()
+            need = 0
+            rows = []
+            for a in cands:
+                rec = pop_cached(a['name'])
+                it = dict(a)
+                if rec:
+                    it['hot'] = rec.get('score') or 0
+                    it['hot_artist'] = rec.get('artist') or ''
+                    if rec.get('cn'):
+                        it['cn'] = rec.get('cn')
+                else:
+                    it['hot'] = 0
+                rows.append(it)
+                crec = _pop_load().get(a['name'])
+                if not _pop_fresh(crec, now) or crec.get('soft'):
+                    need += 1
+            # 热度（QQ 音乐粉丝数）优先；没查到的排在后面按 MV 数量
+            rows.sort(key=lambda a: (-(a.get('hot') or 0), -(a.get('videos') or 0),
+                                     a.get('name') or ''))
+            # 只放识别出歌手（拿到 QQ 粉丝数）的，没匹配到的不进热门
+            hot = [a for a in rows if a.get('hot')][:limit]
+            # 「最新」：按文件夹里最新一个视频的修改时间
+            latest_rows = []
+            for a in cands:
+                it = dict(a)
+                it['latest'] = latest_video_mtime(os.path.join(lib['path'], a['name']))
+                latest_rows.append(it)
+            latest_rows.sort(key=lambda a: (-(a.get('latest') or 0), -(a.get('videos') or 0),
+                                            a.get('name') or ''))
+            latest = latest_rows[:limit]
+            prefetch_photos(lid, [a['name'] for a in hot] + [a['name'] for a in latest])
             return self._json({'ok': True, 'lib': {'id': lib.get('id'), 'name': lib.get('name')},
-                               'artists': hot})
+                               'artists': hot, 'latest': latest,
+                               'warming': need > 0,
+                               'ranked': sum(1 for a in rows if a.get('hot'))})
 
         if path == '/api/library_artist':
             lib = find_lib((q.get('id') or [''])[0])
@@ -2054,6 +2342,22 @@ class Server(ThreadingHTTPServer):
 def main():
     os.makedirs(ROOT, exist_ok=True) if os.name != 'nt' else None
     srv = Server(('0.0.0.0', PORT), Handler)
+
+    def prewarm():
+        try:
+            for lib in load_libs():
+                try:
+                    names = [a['name'] for a in library_artists(lib)
+                             if (a.get('name') or '').strip().lower() not in
+                             ('其他', '其它', '其他歌手', '其它歌手', '杂项', '未分类', '未知',
+                              'unknown', 'other', 'others', 'misc', '合集')]
+                    warm_popularity(lib.get('id') or lib.get('path'), names)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    threading.Thread(target=prewarm, daemon=True, name='pop-prewarm').start()
     print(f'MV 歌词字幕 Web 版 v{VERSION}  http://0.0.0.0:{PORT}  根目录 {ROOT}', flush=True)
     try:
         srv.serve_forever()

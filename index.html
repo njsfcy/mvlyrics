@@ -650,7 +650,7 @@
         scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.18) transparent}
   .lbody::-webkit-scrollbar{width:9px}
   .lbody::-webkit-scrollbar-thumb{background:rgba(255,255,255,.14);border-radius:99px}
-  .linner{max-width:1560px;margin:0 auto}
+  .linner{max-width:2000px;margin:0 auto}
   #libHome[hidden],#libArtists[hidden],#libMV[hidden]{display:none}
 
   /* 媒体库首页「我的媒体」 */
@@ -662,19 +662,21 @@
   .lsec .lexp{margin-left:auto;min-height:30px;padding:0 12px;font-size:12px;border-radius:9px;flex:none}
   .lsec .lexp::before{display:none}
   .lsec .lexp:hover{background:rgba(255,255,255,.10)}
-  /* 首页：每个库一行热门歌手（Emby 横向滚动行） */
-  .hrowsec{margin-top:26px}
-  .hrowhead{display:flex;align-items:baseline;gap:12px;margin:0 2px 12px}
-  .hrowhead h3{margin:0;font-size:15px;font-weight:650;letter-spacing:.2px;color:#eef2f9}
-  .hrowhead .hmore{font-size:12px;color:#8b97aa;cursor:pointer;white-space:nowrap}
+  /* 首页：每个库「库名 / 最新 / 热门」同一排，下面两列卡片 */
+  .hrowsec{display:grid;grid-template-columns:minmax(132px,auto) minmax(0,1fr) minmax(0,1fr);
+        column-gap:20px;row-gap:0;align-items:start;margin-top:26px}
+  .hrowhead{display:flex;flex-direction:row;align-items:baseline;gap:9px;padding-top:1px;min-width:0;
+        white-space:nowrap}
+  .hrowhead h3{margin:0;font-size:16.5px;font-weight:700;letter-spacing:.2px;color:#eef2f9;
+        white-space:nowrap;cursor:pointer}
+  .hrowhead h3:hover{color:#fff}
+  .hrowhead .hmore{font-size:16px;line-height:1;font-weight:600;color:#7f8da3;cursor:pointer;
+        padding:0 1px;white-space:nowrap}
   .hrowhead .hmore:hover{color:#bcd2ff}
-  .hscroll{display:flex;gap:14px;overflow-x:auto;scroll-snap-type:x proximity;padding:4px 2px 12px;
-        margin:0 -2px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.16) transparent}
-  .hscroll::-webkit-scrollbar{height:7px}
-  .hscroll::-webkit-scrollbar-thumb{background:rgba(255,255,255,.14);border-radius:99px}
-  .hscroll::-webkit-scrollbar-track{background:transparent}
-  .hcard{flex:0 0 auto;width:138px;display:flex;flex-direction:column;gap:7px;cursor:pointer;
-        outline:none;border-radius:14px;scroll-snap-align:start}
+  .hscroll{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:12px;
+        padding:4px 2px 10px;margin:0 -2px}
+  .hcard{min-width:0;display:flex;flex-direction:column;gap:7px;cursor:pointer;
+        outline:none;border-radius:14px}
   .hcard .aphoto{aspect-ratio:1/1}
   .hcard:hover .aphoto,.hcard:focus-visible .aphoto{transform:translateY(-3px);
         box-shadow:0 0 0 2px rgba(132,176,255,.62), 0 18px 36px rgba(0,0,0,.56)}
@@ -683,6 +685,12 @@
   .hcard .am{display:flex;align-items:center;gap:6px;padding:0 2px;margin-top:-2px;font-size:11.5px;color:#8793a6}
   .hhot{display:inline-block;font-size:10px;line-height:1.6;padding:0 5px;border-radius:5px;margin-left:5px;
         color:#ffd9a8;background:rgba(255,150,60,.16);border:1px solid rgba(255,170,80,.32);vertical-align:1px}
+  .hcol{min-width:0}
+  .hsub{display:flex;align-items:center;gap:7px;margin:0 2px 9px;font-size:12.5px;font-weight:600;
+        color:#aebbd0;letter-spacing:.4px}
+  .hsub::before{content:"";width:3px;height:12px;border-radius:2px;background:linear-gradient(#7aa8ff,#9b6bff)}
+  .hcol.lat .hsub::before{background:linear-gradient(#5be0b0,#3fb6ff)}
+  .hcol.fan .hsub::before{background:linear-gradient(#ffb15c,#ff6b81)}
   .libgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:18px 16px}
   .libcard{cursor:pointer;outline:none;border-radius:14px}
   .lcimg{position:relative;aspect-ratio:16/7;border-radius:14px;overflow:hidden;
@@ -752,6 +760,10 @@
   .ainfo{flex:1;min-width:0}
   .ainfo h2{margin:0;font-size:clamp(20px,2.5vw,28px);font-weight:700;letter-spacing:.3px;
         text-shadow:0 2px 12px rgba(0,0,0,.6);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ainfo h2 .cn{font-size:.56em;font-weight:600;color:#b6c6de;margin-left:8px;letter-spacing:.5px;
+        vertical-align:2px;text-shadow:0 1px 8px rgba(0,0,0,.5)}
+  .ainfo h2 .cn::before{content:">";margin-right:5px;color:#7f90aa}
+  .ainfo h2 .cn[hidden]{display:none}
   .asub{margin-top:5px;font-size:12px;color:#8b97aa;font-family:Consolas,"Courier New",monospace;
         overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .ahero-tools{position:absolute;right:14px;top:14px;z-index:3;display:flex;align-items:center;gap:8px}
@@ -865,6 +877,10 @@
   .theater.uiidle{cursor:none}
   .theater.uiidle .ttop,.theater.uiidle .tbottom{opacity:0;pointer-events:none}
 
+  @media (max-width:980px){
+    .hrowsec{grid-template-columns:1fr;row-gap:16px}
+    .hrowhead{flex-direction:row;align-items:baseline;gap:12px;padding-top:0}
+  }
   @media (max-width:720px){
     .libroot .lhead{display:flex;flex-wrap:wrap;padding:8px 10px;gap:7px;min-height:50px}
     .llogo{display:none}
@@ -883,7 +899,6 @@
     .hrowsec{margin-top:20px}
     .hrowhead h3{font-size:14px}
     .hscroll{gap:10px;padding-bottom:8px}
-    .hcard{width:112px}
     .hcard .an{font-size:12px}
     .hcard .am{font-size:10.5px}
     .abio{padding:8px 0 0}
@@ -1120,7 +1135,7 @@
             <div class="in">
               <img id="mvPhoto" class="aposter" alt="">
               <div class="ainfo">
-                <h2 id="mvName"></h2>
+                <h2><span id="mvName"></span><span class="cn" id="mvCn" hidden></span></h2>
                 <div class="abio" id="mvBioWrap" hidden>
                   <div class="abio-h"><b>简介</b><small id="mvBioSrc"></small></div>
                   <div class="abio-t" id="mvBio"></div>
@@ -2452,44 +2467,79 @@ function renderLibHome(){
     card.onkeydown = ev => { if (ev.key === 'Enter'){ ev.preventDefault(); card.click(); } };
     frag.appendChild(card);
 
-    // 每个库一行热门歌手（横向滚动）
+    // 每个库下面两列：最新 / 热门
     const sec = document.createElement('section');
     sec.className = 'hrowsec';
     const head = document.createElement('div');
     head.className = 'hrowhead';
     const h3 = document.createElement('h3');
-    h3.textContent = l.name + ' · 热门';
+    h3.textContent = l.name;
+    h3.title = '查看全部';
     const more = document.createElement('span');
     more.className = 'hmore';
-    more.textContent = '查看全部 ›';
+    more.textContent = '>';
+    more.title = '查看全部';
     more.onclick = () => { LIB.home = false; LIB.cur = l.id; renderLibTabs(); openLib(l.id); };
+    h3.onclick = more.onclick;
     head.append(h3, more);
-    const scroll = document.createElement('div');
-    scroll.className = 'hscroll';
-    scroll.innerHTML = Array.from({length: 8}, () =>
-      '<div class="hcard"><div class="aphoto loading"></div><div class="an">&nbsp;</div></div>').join('');
-    sec.append(head, scroll);
+    const colLat = document.createElement('div');
+    colLat.className = 'hcol lat';
+    colLat.innerHTML = '<div class="hsub">最新</div><div class="hscroll">' +
+      Array.from({length: 4}, () =>
+        '<div class="hcard"><div class="aphoto loading"></div><div class="an">&nbsp;</div></div>').join('') + '</div>';
+    const colFan = document.createElement('div');
+    colFan.className = 'hcol fan';
+    colFan.innerHTML = '<div class="hsub">热门</div><div class="hscroll">' +
+      Array.from({length: 4}, () =>
+        '<div class="hcard"><div class="aphoto loading"></div><div class="an">&nbsp;</div></div>').join('') + '</div>';
+    sec.append(head, colLat, colFan);
     rowsBox.appendChild(sec);
     if (!l.missing) loadHotRow(l, sec, token);
   });
   grid.appendChild(frag);
 }
 
-async function loadHotRow(l, sec, token){
-  let r;
-  try { r = await (await fetch('/api/library_hot?id=' + encodeURIComponent(l.id) + '&limit=12')).json(); }
-  catch(e){ return; }
-  if (!LIB.home || LIB.homeSeq !== token) return;
-  const box = sec.querySelector('.hscroll');
-  const list = r.artists || [];
+function fmtFans(n){
+  n = Number(n) || 0;
+  if (n >= 1e8) return (n / 1e8).toFixed(1).replace(/\.0$/, '') + '亿';
+  if (n >= 1e6) return Math.round(n / 1e4) + '万';
+  if (n >= 1e4) return (n / 1e4).toFixed(1).replace(/\.0$/, '') + '万';
+  return String(n);
+}
+
+function fmtDay(ts){
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  const diff = (Date.now() - d.getTime()) / 86400000;
+  if (diff < 0.5) return '刚刚';
+  if (diff < 1) return '今天';
+  if (diff < 2) return '昨天';
+  if (diff < 30) return Math.floor(diff) + ' 天前';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/* 每列展示几张：跟着列宽走（约 140px 一张），窗口越宽展示越多 */
+function hotColCount(sec){
+  const col = sec.querySelector('.hcol');
+  const w = col ? col.clientWidth : 0;
+  if (!w) return 4;
+  return Math.max(2, Math.min(14, Math.floor((w + 12) / 152)));
+}
+
+function fillHotCol(box, list, l, kind){
+  const sig = list.map(a => a.name).join('\n');
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
   box.innerHTML = '';
-  if (!list.length){ sec.remove(); return; }
   const frag = document.createDocumentFragment();
   list.forEach(a => {
     const card = document.createElement('div');
     card.className = 'hcard';
     card.tabIndex = 0;
-    card.title = a.name;
+    const tip = [a.cn ? `${a.name} > ${a.cn}` : a.name];
+    if (kind === 'fan' && a.hot) tip.push(`${fmtFans(a.hot)} 粉丝`);
+    if (kind === 'lat' && a.latest) tip.push('最近更新 ' + fmtDay(a.latest));
+    card.title = tip.join(' · ');
     const ph = document.createElement('div');
     ph.className = 'aphoto loading';
     const img = document.createElement('img');
@@ -2505,7 +2555,8 @@ async function loadHotRow(l, sec, token){
     nm.textContent = a.name;
     const meta = document.createElement('div');
     meta.className = 'am';
-    meta.textContent = a.videos ? `${a.videos} 个 MV` : '空文件夹';
+    if (kind === 'lat') meta.textContent = a.latest ? fmtDay(a.latest) : (a.videos ? `${a.videos} 个 MV` : '空文件夹');
+    else meta.textContent = a.videos ? `${a.videos} 个 MV` : '空文件夹';
     card.append(ph, nm, meta);
     const go = () => openLib(l.id, a);
     card.onclick = go;
@@ -2513,6 +2564,34 @@ async function loadHotRow(l, sec, token){
     frag.appendChild(card);
   });
   box.appendChild(frag);
+}
+
+async function loadHotRow(l, sec, token, tries){
+  sec._lib = l;
+  const n = hotColCount(sec);
+  sec._n = n;
+  let r;
+  try { r = await (await fetch('/api/library_hot?id=' + encodeURIComponent(l.id) + '&limit=' + n)).json(); }
+  catch(e){ return; }
+  if (!LIB.home || LIB.homeSeq !== token || sec._n !== n) return;
+  const latBox = sec.querySelector('.hcol.lat .hscroll');
+  const fanBox = sec.querySelector('.hcol.fan .hscroll');
+  const fanList = (r.artists || []).slice(0, n);
+  const latList = (r.latest || []).slice(0, n);
+  if (!fanList.length && !latList.length && !r.warming){ sec.remove(); return; }
+  if (latList.length && latBox) fillHotCol(latBox, latList, l, 'lat');
+  else if (latBox && !r.warming) latBox.closest('.hcol').remove();
+  if (fanList.length && fanBox) fillHotCol(fanBox, fanList, l, 'fan');
+  else if (fanBox && !r.warming) fanBox.closest('.hcol').remove();
+  // 热度还在后台查：过几秒再拉一次，等排序稳定
+  if (r.warming && (tries || 0) < 30){
+    clearTimeout(sec._wt);
+    sec._wt = setTimeout(() => {
+      if (LIB.home && LIB.homeSeq === token && sec.isConnected) {
+        loadHotRow(l, sec, token, (tries || 0) + 1);
+      }
+    }, 2500);
+  }
 }
 
 function showHome(){
@@ -2657,6 +2736,8 @@ async function openArtist(a){
   $('libArtists').hidden = true;
   $('libMV').hidden = false;
   $('mvName').textContent = a.name;
+  $('mvCn').textContent = '';
+  $('mvCn').hidden = true;
   $('mvMeta').textContent = '正在读取…';
   $('mvExport').disabled = false;
   $('mvExport').textContent = '写入 Emby 资料';
@@ -2734,6 +2815,14 @@ async function loadArtistBio(name){
   try { r = await (await fetch('/api/artist_info?name=' + encodeURIComponent(name))).json(); }
   catch(e){ return; }
   if (!LIB.artist || LIB.artist.name !== name) return;
+  const cn = (r.cn || '').trim();
+  if (cn && cn !== name){
+    $('mvCn').textContent = cn;
+    $('mvCn').hidden = false;
+  } else {
+    $('mvCn').textContent = '';
+    $('mvCn').hidden = true;
+  }
   const bio = (r.bio || '').trim();
   if (!bio){ $('mvBioWrap').hidden = true; return; }
   $('mvBioWrap').hidden = false;
@@ -2838,6 +2927,22 @@ $('libBack').onclick = backToWall;
 $('libExport').onclick = () => embyExport('');
 $('mvExport').onclick = () => { if (LIB.artist) embyExport(LIB.artist.name); };
 $('libRefresh').onclick = () => { LIB.loaded = false; loadLibs(); };
+/* 窗口变宽/变窄时，最新和热门两列每列展示的张数跟着变 */
+let _hotRsz = 0;
+window.addEventListener('resize', () => {
+  clearTimeout(_hotRsz);
+  _hotRsz = setTimeout(() => {
+    if (!$('viewLib').hidden && LIB.home && LIB.homeSeq){
+      $('libRows').querySelectorAll('.hrowsec').forEach(sec => {
+        if (!sec._lib || !sec.isConnected) return;
+        if (hotColCount(sec) !== sec._n){
+          clearTimeout(sec._wt);
+          loadHotRow(sec._lib, sec, LIB.homeSeq, 0);
+        }
+      });
+    }
+  }, 180);
+});
 $('libSearch').addEventListener('input', () => {
   if (LIB.home) return;
   if (!$('libMV').hidden) backToWall();
