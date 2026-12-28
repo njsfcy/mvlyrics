@@ -599,13 +599,13 @@
         background:#070a10;transition:opacity .55s ease}
   .libroot.artist-open .artistbg{opacity:1}
   .abgimg{position:absolute;inset:-14%;background-size:cover;background-position:center 28%;
-        filter:blur(64px) saturate(1.9) brightness(.76);transform:scale(1.16);opacity:.92}
+        filter:blur(64px) saturate(1.7) brightness(.44);transform:scale(1.16);opacity:.9}
   .abgshade{position:absolute;inset:0;background:
-        radial-gradient(1000px 640px at 18% 0%, rgba(140,180,255,.32), transparent 62%),
-        radial-gradient(900px 580px at 88% 18%, rgba(205,125,255,.22), transparent 64%),
-        linear-gradient(180deg, rgba(7,10,16,.26) 0%, rgba(7,10,16,.48) 46%, rgba(7,10,16,.86) 100%)}
+        radial-gradient(1000px 640px at 18% 0%, rgba(120,160,240,.20), transparent 62%),
+        radial-gradient(900px 580px at 88% 18%, rgba(185,110,235,.13), transparent 64%),
+        linear-gradient(180deg, rgba(7,10,16,.50) 0%, rgba(7,10,16,.70) 46%, rgba(7,10,16,.93) 100%)}
   .abgshade::after{content:"";position:absolute;inset:0;pointer-events:none;mix-blend-mode:screen;
-        background:radial-gradient(720px 460px at 68% 20%, rgba(255,255,255,.13), transparent 70%)}
+        background:radial-gradient(720px 460px at 68% 20%, rgba(255,255,255,.07), transparent 70%)}
   .libroot.artist-open .abgshade{animation:abgGlow 7s ease-in-out infinite alternate}
   @keyframes abgGlow{from{opacity:.85}to{opacity:1}}
   @media (prefers-reduced-motion:reduce){.libroot.artist-open .abgshade{animation:none}}
@@ -751,10 +751,9 @@
   /* 歌手详情 */
   #libMV[hidden],#libArtists[hidden]{display:none}
   .ahero{position:relative;margin:18px 0 18px;border-radius:18px;overflow:hidden;min-height:176px;
-        background:linear-gradient(135deg, rgba(21,30,48,.55), rgba(8,12,20,.40));
-        backdrop-filter:blur(24px) saturate(160%);-webkit-backdrop-filter:blur(24px) saturate(160%);
-        box-shadow:0 18px 48px rgba(0,0,0,.46), inset 0 1px 0 rgba(255,255,255,.22),
-        inset 0 0 0 1px rgba(255,255,255,.10)}
+        background:linear-gradient(135deg, rgba(20,28,44,.50), rgba(10,14,22,.46));
+        backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);
+        box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
   .ahero .bg{position:absolute;inset:-40px;background-size:cover;background-position:center 30%;
         filter:blur(28px) saturate(1.35) brightness(.68);transform:scale(1.16);opacity:.62}
   .ahero .fg{position:absolute;inset:0;background:
@@ -793,8 +792,8 @@
   .abio-h small{margin-left:auto;font-size:11px;color:#8793a6}
   .abio-t{font-size:13px;line-height:1.75;color:#cfd8e6;white-space:pre-line;overflow:hidden;
         text-shadow:0 1px 6px rgba(0,0,0,.45)}
-  .abio-t.fold{max-height:7.2em;-webkit-mask-image:linear-gradient(#000 58%, transparent);
-        mask-image:linear-gradient(#000 58%, transparent)}
+  .abio-t.fold{max-height:8.9em;-webkit-mask-image:linear-gradient(#000 62%, transparent);
+        mask-image:linear-gradient(#000 62%, transparent)}
   .abio-t.open{max-height:none;-webkit-mask-image:none;mask-image:none}
   .abio-more{margin-top:8px;min-height:0;padding:0;border:0;background:none;box-shadow:none;
         color:#9db8ee;font-size:12px;cursor:pointer}
@@ -1104,11 +1103,11 @@
     </div>
     <header class="lhead">
       <div class="lleft">
-        <button class="lbtn" id="libExit" title="返回歌词字幕">← 歌词字幕</button>
         <div class="llogo"><i>▦</i><b>媒体库</b></div>
       </div>
       <nav class="ltabs" id="libTabs"></nav>
       <div class="lright">
+        <button class="lbtn" id="libExit" title="返回歌词字幕">← 歌词字幕</button>
         <label class="lsearch" id="libSearchWrap" hidden><span>&#8981;</span><input id="libSearch" placeholder="搜索歌手 / 乐队"></label>
         <button class="lbtn" id="libRefresh" title="重新扫描目录并刷新照片">刷新</button>
         <button class="lbtn" id="libAdd" title="把目录设为媒体库">＋ 新建</button>
@@ -2861,11 +2860,28 @@ async function loadArtistBio(name){
   $('mvBioSrc').textContent = r.bio_source === 'qq' ? '资料来自 QQ 音乐'
     : (r.bio_source === 'ne' ? '资料来自网易云音乐' : '');
   const el = $('mvBio');
+  el.dataset.userOpen = '';
   el.classList.remove('open');
-  const long = bio.length > 150;
-  el.classList.toggle('fold', long);
-  $('mvBioMore').hidden = !long;
-  $('mvBioMore').textContent = '展开全部';
+  fitBio();
+}
+
+/* 简介能完整显示就自动展开；只有真被裁掉时才折叠并显示「展开全部」 */
+function fitBio(){
+  const el = $('mvBio'), more = $('mvBioMore');
+  if (!(el.textContent || '').trim()){ more.hidden = true; return; }
+  if (el.dataset.userOpen === '1'){
+    el.classList.remove('fold'); el.classList.add('open');
+    more.hidden = false; more.textContent = '收起'; return;
+  }
+  el.classList.remove('open');
+  el.classList.add('fold');
+  const clipped = el.scrollHeight > el.clientHeight + 2;
+  if (clipped){
+    more.hidden = false; more.textContent = '展开全部';
+  } else {
+    el.classList.remove('fold');
+    more.hidden = true;
+  }
 }
 
 $('mvBioMore').onclick = () => {
@@ -2873,6 +2889,7 @@ $('mvBioMore').onclick = () => {
   const open = !el.classList.contains('open');
   el.classList.toggle('open', open);
   el.classList.toggle('fold', !open);
+  el.dataset.userOpen = open ? '1' : '';
   $('mvBioMore').textContent = open ? '收起' : '展开全部';
 };
 
@@ -2963,6 +2980,7 @@ let _hotRsz = 0;
 window.addEventListener('resize', () => {
   clearTimeout(_hotRsz);
   _hotRsz = setTimeout(() => {
+    if (LIB.artist && !$('libMV').hidden) fitBio();
     if (!$('viewLib').hidden && LIB.home && LIB.homeSeq){
       $('libRows').querySelectorAll('.hrowsec').forEach(sec => {
         if (!sec._lib || !sec.isConnected) return;
