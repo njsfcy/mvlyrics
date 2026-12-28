@@ -604,7 +604,7 @@ def library_artists(lib):
         if not os.path.isdir(full):
             continue
         out.append({'name': name, 'videos': count_videos(full),
-                    'photo': '/api/photo?name=' + quote(name)})
+                    'photo': '/api/photo?name=' + quote(name), 'cn': _cached_cn(name)})
     return out
 
 
@@ -977,14 +977,40 @@ def artist_photo(name, refresh=False):
         return None
 
 
+def _valid_cn(name, cn):
+    cn = (cn or '').strip()
+    if not cn or not name or re.search(r'[\u4e00-\u9fff]', name):
+        return ''
+    if _norm_artist(cn) == _norm_artist(name):
+        return ''
+    if re.search(r'[A-Za-z0-9]', cn) and not re.search(r'[\u4e00-\u9fff]', cn):
+        return ''
+    return cn
+
+
+def _cached_cn(name):
+    """不带网络请求的中文名（照片缓存 / 热度缓存里已有的）。"""
+    try:
+        rec = _photo_index().get(name) or {}
+        cn = rec.get('cn') or ''
+        if not cn:
+            cn = (pop_cached(name) or {}).get('cn') or ''
+    except Exception:
+        cn = ''
+    return _valid_cn(name, cn)
+
+
 def _artist_cn(name):
-    """外国歌手的中文名（来自 QQ 歌手资料）；没有或和原名一样就返回空。"""
+    """外国歌手的中文名（来自 QQ 歌手资料 / 手动匹配）；没有或和原名一样就返回空。"""
     if not name or re.search(r'[\u4e00-\u9fff]', name):
         return ''
     cn = ''
     try:
-        rec = pop_cached(name)
-        cn = (rec or {}).get('cn') or ''
+        rec = _photo_index().get(name) or {}
+        cn = (rec.get('cn') or '')
+        if not cn:
+            rec = pop_cached(name)
+            cn = (rec or {}).get('cn') or ''
         if not cn:
             pr = popularity(name)
             cn = (pr or {}).get('cn') or ''
@@ -1001,13 +1027,18 @@ def _artist_cn(name):
 def artist_profile(name, refresh=False):
     """歌手简介：网易云优先，没有（或匹配不到）用 QQ 音乐补资料和照片。"""
     if not name:
-        return {'bio': '', 'bio_source': '', 'artist': '', 'source': ''}
+        return {'bio': '', 'bio_source': '', 'artist': '', 'source': '', 'photo': False}
 
     def _cached(rec):
+        if rec and rec.get('manual') and rec.get('bio_v') == PHOTO_CACHE_VER and not refresh:
+            return {'bio': rec.get('bio') or '', 'bio_source': rec.get('bio_source') or '',
+                    'artist': rec.get('artist') or '', 'source': rec.get('source') or '',
+                    'photo': bool(_rec_photo_bytes(rec))}
         if (rec and rec.get('bio_v') == PHOTO_CACHE_VER and rec.get('bio_ts') and not refresh and
                 time.time() - float(rec.get('bio_ts') or 0) < 14 * 86400):
             return {'bio': rec.get('bio') or '', 'bio_source': rec.get('bio_source') or '',
-                    'artist': rec.get('artist') or '', 'source': rec.get('source') or ''}
+                    'artist': rec.get('artist') or '', 'source': rec.get('source') or '',
+                    'photo': bool(_rec_photo_bytes(rec))}
         return None
 
     hit = _cached(_photo_index().get(name))
@@ -1027,7 +1058,8 @@ def artist_profile(name, refresh=False):
             s = _artist_session()
         except Exception:
             return {'bio': '', 'bio_source': '', 'artist': rec.get('artist') or '',
-                    'source': rec.get('source') or '', 'cn': _artist_cn(name)}
+                    'source': rec.get('source') or '', 'cn': _artist_cn(name),
+                    'photo': bool(_rec_photo_bytes(rec))}
         bio, bio_source = '', ''
         artist = rec.get('artist') or ''
         source = rec.get('source') or ''
@@ -1088,7 +1120,168 @@ def artist_profile(name, refresh=False):
         idx[name] = rec
         _photo_save_index()
         return {'bio': bio, 'bio_source': bio_source, 'artist': artist,
-                'source': rec.get('source') or '', 'cn': _artist_cn(name)}
+                'source': rec.get('source') or '', 'cn': _artist_cn(name),
+                'photo': bool(rec.get('file')) and not rec.get('miss')}
+
+
+# ---- 手动匹配歌手：搜索候选 + 绑定并写入缓存 ----
+
+QQ_SMARTBOX = 'https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg'
+
+
+def _ne_search_artists(s, q, limit=10):
+    out = []
+    try:
+        r = s.get('https://music.163.com/api/cloudsearch/pc',
+                  params={'s': q, 'type': 100, 'limit': limit, 'offset': 0},
+                  headers={'Referer': 'https://music.163.com/'}, timeout=10)
+        arts = ((r.json().get('result') or {}).get('artists') or [])
+    except Exception:
+        arts = []
+    for a in arts[:limit]:
+        if not a.get('id') or not a.get('name'):
+            continue
+        out.append({'source': 'ne', 'id': a.get('id') or 0, 'mid': '',
+                    'name': a.get('name') or '',
+                    'alias': ' / '.join(a.get('alias') or a.get('alia') or []),
+                    'pic': _ne_pic_url(a.get('picUrl') or '')})
+    return out
+
+
+def _qq_search_artists(s, q, limit=10):
+    out, seen = [], set()
+    try:
+        r = s.get(QQ_SMARTBOX,
+                  params={'key': q, 'format': 'json', 'inCharset': 'utf8',
+                          'outCharset': 'utf-8', 'platform': 'yqq'},
+                  headers={'Referer': 'https://y.qq.com/'}, timeout=10)
+        items = (((r.json().get('data') or {}).get('singer') or {}).get('itemlist') or [])
+    except Exception:
+        items = []
+    for a in items:
+        mid, nm = a.get('mid'), a.get('name')
+        if not mid or not nm or mid in seen:
+            continue
+        seen.add(mid)
+        out.append({'source': 'qq', 'id': int(a.get('id') or 0), 'mid': mid,
+                    'name': nm, 'alias': '',
+                    'pic': QQ_PIC_TMPL.format(mid)})
+    return out[:limit]
+
+
+def search_artists(q):
+    """同时搜网易云和 QQ 音乐的歌手，返回候选列表（照片 + 名字 + 别名）。"""
+    q = (q or '').strip()
+    if not q:
+        return []
+    try:
+        s = _artist_session()
+    except Exception:
+        return []
+    ne = _ne_search_artists(s, q)
+    qq = _qq_search_artists(s, q)
+    return ne + qq
+
+
+def bind_artist(name, source, ident):
+    """手动指定歌手对应的平台条目：抓头像/简介/中文名写入缓存，并标 manual 不再被自动匹配覆盖。"""
+    name = (name or '').strip()
+    source = (source or '').strip()
+    if not name:
+        return {'ok': False, 'error': '缺少歌手名'}
+    try:
+        s = _artist_session()
+    except Exception:
+        return {'ok': False, 'error': '网络不可用'}
+    data = None
+    artist, bio, bio_source, cn, ne_id, mid = '', '', '', '', 0, ''
+    if source == 'ne':
+        try:
+            ne_id = int(ident or 0)
+        except Exception:
+            ne_id = 0
+        if not ne_id:
+            return {'ok': False, 'error': '缺少网易云歌手 id'}
+        try:
+            r = s.get('https://music.163.com/api/artist/head/info/get',
+                      params={'id': ne_id}, headers={'Referer': 'https://music.163.com/'}, timeout=10)
+            a = ((r.json().get('data') or {}).get('artist') or {})
+        except Exception:
+            a = {}
+        artist = a.get('name') or ''
+        pic = a.get('cover') or a.get('avatar') or ''
+        if pic:
+            data = _download_pic(s, _ne_pic_url(pic))
+        bio = _clean_html_text(a.get('briefDesc') or '')
+        if bio:
+            bio_source = 'ne'
+            cn = _parse_cn_name(bio)
+        # 网易云简介太短时，用 QQ 同名歌手补简介和中文名（不覆盖照片）
+        if len(bio) < 80 or not data:
+            q = _qq_resolve(s, artist or name)
+            if q:
+                if len(q.get('bio') or '') > len(bio):
+                    bio = q.get('bio') or ''
+                    bio_source = 'qq'
+                    cn = _parse_cn_name(bio) or cn
+                if not data and q.get('data'):
+                    data = q['data']
+    elif source == 'qq':
+        mid = str(ident or '').strip()
+        if not mid:
+            return {'ok': False, 'error': '缺少 QQ 歌手 mid'}
+        info = _qq_singer_detail(s, mid)
+        artist = info.get('name') or ''
+        bio = info.get('bio') or ''
+        bio_source = 'qq' if bio else ''
+        cn = info.get('cn') or ''
+        data = _download_pic(s, info.get('pic') or '', referer='https://y.qq.com/')
+        if not data:
+            for m in (info.get('pmid'), mid):
+                if m:
+                    data = _download_pic(s, QQ_PIC_TMPL.format(m), referer='https://y.qq.com/')
+                    if data:
+                        break
+    else:
+        return {'ok': False, 'error': '不支持的来源'}
+    if not data and not artist and not bio:
+        return {'ok': False, 'error': '没抓到该歌手的资料'}
+
+    with _photo_glock:
+        nl = _photo_nlocks.setdefault(name, threading.Lock())
+    with nl:
+        idx = _photo_index()
+        rec = dict(idx.get(name) or {})
+        if data:
+            try:
+                os.makedirs(PHOTO_DIR, exist_ok=True)
+                fn = hashlib.sha1(name.encode('utf-8')).hexdigest()[:20] + '.jpg'
+                with open(os.path.join(PHOTO_DIR, fn), 'wb') as f:
+                    f.write(data)
+                rec.update({'file': fn, 'miss': False, 'v': PHOTO_CACHE_VER, 'ts': time.time()})
+            except Exception:
+                pass
+        if artist:
+            rec['artist'] = artist
+        rec['source'] = source
+        if ne_id:
+            rec['ne_id'] = ne_id
+        if mid:
+            rec['qq_mid'] = mid
+        if bio:
+            rec.update({'bio': bio, 'bio_source': bio_source, 'bio_ts': time.time(),
+                        'bio_v': PHOTO_CACHE_VER})
+        if cn:
+            rec['cn'] = cn
+        rec['manual'] = True
+        rec['bio_v'] = PHOTO_CACHE_VER
+        rec.setdefault('bio', '')
+        rec.setdefault('bio_source', '')
+        idx[name] = rec
+        _photo_save_index()
+    return {'ok': True, 'name': name, 'source': source, 'artist': rec.get('artist') or '',
+            'bio': rec.get('bio') or '', 'bio_source': rec.get('bio_source') or '',
+            'cn': _artist_cn(name), 'photo': bool(rec.get('file'))}
 
 
 _prefetch_lock = threading.Lock()
@@ -1624,10 +1817,13 @@ class Handler(BaseHTTPRequestHandler):
                 if rec:
                     it['hot'] = rec.get('score') or 0
                     it['hot_artist'] = rec.get('artist') or ''
-                    if rec.get('cn'):
-                        it['cn'] = rec.get('cn')
                 else:
                     it['hot'] = 0
+                cn = rec.get('cn') if rec else ''
+                if not cn:
+                    cn = _cached_cn(a['name'])
+                if cn:
+                    it['cn'] = cn
                 rows.append(it)
                 crec = _pop_load().get(a['name'])
                 if not _pop_fresh(crec, now) or crec.get('soft'):
@@ -1706,6 +1902,12 @@ class Handler(BaseHTTPRequestHandler):
             info = artist_profile(name, bool(q.get('refresh')))
             return self._json({'ok': True, 'name': name, **info})
 
+        if path == '/api/artist_search':
+            kw = (q.get('q') or [''])[0].strip()
+            if not kw:
+                return self._json({'ok': True, 'items': []})
+            return self._json({'ok': True, 'items': search_artists(kw)})
+
         if path == '/api/thumb':
             f = safe_path((q.get('file') or [''])[0]) or ''
             if not f or not os.path.isfile(f) or not f.lower().endswith(core.VIDEO_EXT):
@@ -1726,6 +1928,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             body = {}
 
+        if u.path == '/api/artist_bind':
+            return self._json(bind_artist(body.get('name'), body.get('source'),
+                                         body.get('id') or body.get('mid')))
         if u.path == '/api/start':
             return self._start(body)
         if u.path == '/api/config':

@@ -690,6 +690,8 @@
         box-shadow:0 0 0 2px rgba(132,176,255,.62), 0 18px 36px rgba(0,0,0,.56)}
   .hcard:hover .aphoto img{transform:scale(1.06)}
   .hcard .an{font-size:13px;font-weight:600;line-height:1.3;padding:0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hcard .an .cn,.acard .an .cn{font-size:.86em;font-weight:500;color:#93a3bb;white-space:nowrap}
+  .hcard .an .cn::before,.acard .an .cn::before{content:">";margin:0 3px 0 4px;color:#7f90aa}
   .hcard .am{display:flex;align-items:center;gap:6px;padding:0 2px;margin-top:-2px;font-size:11.5px;color:#8793a6}
   .hhot{display:inline-block;font-size:10px;line-height:1.6;padding:0 5px;border-radius:5px;margin-left:5px;
         color:#ffd9a8;background:rgba(255,150,60,.16);border:1px solid rgba(255,170,80,.32);vertical-align:1px}
@@ -754,6 +756,9 @@
         background:linear-gradient(135deg, rgba(20,28,44,.50), rgba(10,14,22,.46));
         backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);
         box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+  .ahero::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;
+        background:linear-gradient(116deg, rgba(255,255,255,.15) 0%, rgba(255,255,255,.055) 20%,
+        rgba(255,255,255,0) 42%, rgba(255,255,255,0) 74%, rgba(255,255,255,.055) 100%)}
   .ahero .bg{position:absolute;inset:-40px;background-size:cover;background-position:center 30%;
         filter:blur(28px) saturate(1.35) brightness(.68);transform:scale(1.16);opacity:.62}
   .ahero .fg{position:absolute;inset:0;background:
@@ -799,6 +804,25 @@
         color:#9db8ee;font-size:12px;cursor:pointer}
   .abio-more::before{display:none}
   .abio-more:hover{color:#dbe7ff;background:none;box-shadow:none}
+  .aman{margin-top:8px}
+  .aman[hidden]{display:none}
+  .amanual{min-height:28px;padding:0 11px;font-size:12px;border-radius:9px;color:#cfdcf5;
+        background:rgba(10,14,22,.45);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16)}
+  .amanual:hover{background:rgba(40,52,74,.7);color:#fff}
+  .manbar{display:flex;gap:8px}
+  .manbar input{flex:1;min-width:0}
+  .manhint{font-size:12px;color:#8793a6;margin-top:9px;line-height:1.6}
+  .manlist{display:flex;flex-direction:column;gap:6px;margin-top:10px;max-height:46vh;overflow:auto}
+  .manitem{display:flex;align-items:center;gap:10px;padding:7px 9px;border-radius:11px;cursor:pointer;
+        background:rgba(255,255,255,.04);box-shadow:inset 0 0 0 1px rgba(255,255,255,.07)}
+  .manitem:hover{background:rgba(255,255,255,.11)}
+  .manitem img{width:44px;height:44px;border-radius:50%;object-fit:cover;background:#141a24;flex:none}
+  .manitem .mt{flex:1;min-width:0}
+  .manitem .mn{font-size:13.5px;font-weight:600;color:#eef2f9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .manitem .ma{font-size:11.5px;color:#8b97aa;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px}
+  .manitem .msrc{flex:none;font-size:11px;padding:1px 7px;border-radius:6px;white-space:nowrap}
+  .manitem .msrc.ne{color:#ffaab4;background:rgba(255,122,138,.14);border:1px solid rgba(255,122,138,.35)}
+  .manitem .msrc.qq{color:#9ed4ff;background:rgba(84,180,255,.12);border:1px solid rgba(84,180,255,.4)}
 
   /* MV 海报墙（16:9 横版） */
   .mgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(236px,1fr));gap:20px 16px}
@@ -1144,6 +1168,9 @@
               <img id="mvPhoto" class="aposter" alt="">
               <div class="ainfo">
                 <h2><span id="mvName"></span><span class="cn" id="mvCn" hidden></span></h2>
+                <div class="aman" id="mvManualWrap" hidden>
+                  <button class="lbtn amanual" id="mvManual" title="自动匹配不到资料时，手动搜索网易云 / QQ 音乐里的歌手">🔍 手动搜索歌手资料</button>
+                </div>
                 <div class="abio" id="mvBioWrap" hidden>
                   <div class="abio-h"><b>简介</b><small id="mvBioSrc"></small></div>
                   <div class="abio-t" id="mvBio"></div>
@@ -1194,6 +1221,22 @@
       <button id="lbCancel">取消</button>
       <button id="lbSave" class="primary">设为媒体库</button>
     </div>
+  </div>
+</div>
+
+<!-- 手动匹配歌手 -->
+<div class="mask" id="mMan">
+  <div class="modal" style="width:min(640px,96vw)">
+    <h3>手动匹配歌手 <span id="manFor"></span></h3>
+    <div class="body">
+      <div class="manbar">
+        <input type="text" id="manQ" placeholder="输入歌手名或别名，例如 aespa / 周杰伦">
+        <button class="primary" id="manGo">搜索</button>
+      </div>
+      <div class="manhint" id="manHint"></div>
+      <div class="manlist" id="manList"></div>
+    </div>
+    <div class="foot"><button id="manClose">关闭</button></div>
   </div>
 </div>
 
@@ -2528,6 +2571,18 @@ function fmtFans(n){
   return String(n);
 }
 
+/* 歌手名显示：有中文名时拼在名字后面（WJSN > 宇宙少女） */
+function withCn(el, name, cn){
+  el.textContent = name || '';
+  cn = (cn || '').trim();
+  if (cn && cn !== name){
+    const s = document.createElement('span');
+    s.className = 'cn';
+    s.textContent = cn;
+    el.appendChild(s);
+  }
+}
+
 function fmtDay(ts){
   if (!ts) return '';
   const d = new Date(ts * 1000);
@@ -2573,7 +2628,7 @@ function fillHotCol(box, list, l, kind){
     ph.appendChild(img);
     const nm = document.createElement('div');
     nm.className = 'an';
-    nm.textContent = a.name;
+    withCn(nm, a.name, a.cn);
     const meta = document.createElement('div');
     meta.className = 'am';
     if (kind === 'lat') meta.textContent = a.latest ? fmtDay(a.latest) : (a.videos ? `${a.videos} 个 MV` : '空文件夹');
@@ -2714,7 +2769,7 @@ function renderArtists(list){
     const card = document.createElement('div');
     card.className = 'acard';
     card.tabIndex = 0;
-    card.title = a.name;
+    card.title = a.cn ? `${a.name} > ${a.cn}` : a.name;
     const ph = document.createElement('div');
     ph.className = 'aphoto loading';
     const img = document.createElement('img');
@@ -2731,7 +2786,7 @@ function renderArtists(list){
     ph.appendChild(img);
     const nm = document.createElement('div');
     nm.className = 'an';
-    nm.textContent = a.name;
+    withCn(nm, a.name, a.cn);
     const meta = document.createElement('div');
     meta.className = 'am';
     meta.textContent = a.videos ? `${a.videos} 个 MV` : '空文件夹';
@@ -2775,6 +2830,7 @@ async function openArtist(a){
   $('mvBio').textContent = '';
   $('mvBio').classList.remove('open', 'fold');
   $('mvBioMore').hidden = true;
+  $('mvManualWrap').hidden = true;
   $('mvBioSrc').textContent = '';
   loadArtistBio(a.name);
   const purl = photoUrl(a.name);
@@ -2853,6 +2909,9 @@ async function loadArtistBio(name){
     $('mvCn').textContent = '';
     $('mvCn').hidden = true;
   }
+  // 没匹配到真实头像或简介才显示「手动搜索歌手资料」
+  const known = !!(r.photo && (r.bio || '').trim());
+  $('mvManualWrap').hidden = known;
   const bio = (r.bio || '').trim();
   if (!bio){ $('mvBioWrap').hidden = true; return; }
   $('mvBioWrap').hidden = false;
@@ -2892,6 +2951,86 @@ $('mvBioMore').onclick = () => {
   el.dataset.userOpen = open ? '1' : '';
   $('mvBioMore').textContent = open ? '收起' : '展开全部';
 };
+
+/* 手动匹配歌手：搜索网易云/QQ 候选，点一个就把照片+简介+中文名写进缓存 */
+let MAN = {name: ''};
+
+function openManual(name){
+  MAN.name = name;
+  $('manFor').textContent = '当前歌手：' + name;
+  $('manQ').value = name.replace(/[_]+/g, ' ').trim();
+  $('manList').innerHTML = '';
+  $('manHint').textContent = '同时搜索网易云音乐和 QQ 音乐，点一个候选即可设为该歌手的照片和简介。';
+  $('mMan').classList.add('show');
+  setTimeout(() => { try { $('manQ').focus(); $('manQ').select(); } catch(e){} }, 40);
+  manSearch();
+}
+
+async function manSearch(){
+  const q = $('manQ').value.trim();
+  if (!q) return;
+  $('manHint').textContent = '';
+  $('manList').innerHTML = '<div class="manhint">搜索中…</div>';
+  let r;
+  try { r = await (await fetch('/api/artist_search?q=' + encodeURIComponent(q))).json(); }
+  catch(e){ $('manList').innerHTML = '<div class="manhint">搜索失败，请检查网络后重试</div>'; return; }
+  const items = (r && r.items) || [];
+  const box = $('manList');
+  box.innerHTML = '';
+  if (!items.length){ box.innerHTML = '<div class="manhint">没有找到候选，换个关键词试试</div>'; return; }
+  items.forEach(it => {
+    const row = document.createElement('div');
+    row.className = 'manitem';
+    const img = document.createElement('img');
+    img.loading = 'lazy'; img.alt = it.name; img.src = it.pic || '';
+    img.onerror = () => { img.style.visibility = 'hidden'; };
+    const txt = document.createElement('div');
+    txt.className = 'mt';
+    const nm = document.createElement('div');
+    nm.className = 'mn'; nm.textContent = it.name;
+    const al = document.createElement('div');
+    al.className = 'ma';
+    al.textContent = it.alias || (it.source === 'ne' ? '网易云音乐歌手' : 'QQ 音乐歌手');
+    txt.append(nm, al);
+    const src = document.createElement('span');
+    src.className = 'msrc ' + it.source;
+    src.textContent = it.source === 'ne' ? '网易云' : 'QQ 音乐';
+    row.append(img, txt, src);
+    row.onclick = () => manBind(it);
+    box.appendChild(row);
+  });
+}
+
+async function manBind(it){
+  $('manHint').textContent = '正在抓取该歌手的照片和简介…';
+  let r;
+  try {
+    r = await (await fetch('/api/artist_bind', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({name: MAN.name, source: it.source, id: it.id, mid: it.mid})
+    })).json();
+  } catch(e){ $('manHint').textContent = '保存失败，请稍后再试'; return; }
+  if (!r || !r.ok){ $('manHint').textContent = (r && r.error) || '没抓到该歌手的资料，换个候选试试'; return; }
+  const nm = MAN.name;
+  $('mMan').classList.remove('show');
+  if (LIB.artist && LIB.artist.name === nm){
+    const bust = '&t=' + Date.now();
+    const url = '/api/photo?name=' + encodeURIComponent(nm) + bust;
+    const p = $('mvPhoto');
+    p.onerror = () => { p.onerror = null; p.src = fallbackPhoto(nm); };
+    p.src = url;
+    $('mvHeroBg').style.backgroundImage = `url("${url}")`;
+    $('artistBgImg').style.backgroundImage = `url("${url}")`;
+    $('mvManualWrap').hidden = true;
+    loadArtistBio(nm);
+  }
+}
+
+$('mvManual').onclick = () => { if (LIB.artist) openManual(LIB.artist.name); };
+$('manGo').onclick = manSearch;
+$('manQ').addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDefault(); manSearch(); } });
+$('manClose').onclick = () => $('mMan').classList.remove('show');
+$('mMan').addEventListener('click', e => { if (e.target === $('mMan')) $('mMan').classList.remove('show'); });
 
 /* 写入 Emby 资料：cover.jpg + 视频同名 .nfo */
 async function embyExport(name){
@@ -2996,7 +3135,7 @@ $('libSearch').addEventListener('input', () => {
   if (LIB.home) return;
   if (!$('libMV').hidden) backToWall();
   const kw = $('libSearch').value.trim().toLowerCase();
-  const list = kw ? LIB.artists.filter(a => a.name.toLowerCase().includes(kw)) : LIB.artists;
+  const list = kw ? LIB.artists.filter(a => ((a.name || '') + ' ' + (a.cn || '')).toLowerCase().includes(kw)) : LIB.artists;
   renderArtists(list);
   const lib = LIB.libs.find(l => l.id === LIB.cur);
   $('libHint').textContent = lib ? (lib.path + (kw ? ` · 筛出 ${list.length} 位` : '')) : '';
