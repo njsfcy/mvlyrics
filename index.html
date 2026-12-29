@@ -97,7 +97,7 @@
   .row+.row{margin-top:11px}
 
   /* ---- 控件 ---- */
-  input[type=text],input[type=number],select{
+  input[type=text],input[type=number],input[type=password],select{
     min-height:38px;padding:8px 12px;font:inherit;color:var(--fg);outline:none;
     border-radius:11px;border:1px solid rgba(255,255,255,.10);
     background:linear-gradient(180deg, rgba(3,6,10,.66), rgba(10,14,22,.44));
@@ -862,6 +862,13 @@
         text-decoration:none;font-size:13px;cursor:pointer}
   .lbdirs a:hover{background:rgba(255,255,255,.08)}
   .lbdirs .n{margin-left:auto;color:var(--dim);font-size:11.5px}
+  .lbdirs.hide{display:none}
+  .lbdirs .res{display:flex;align-items:center;gap:8px;padding:5px 9px;color:var(--fg);font-size:13px}
+  .lbkind{margin-bottom:12px}
+  .lbremote .flabel{min-width:42px}
+  .hline{color:#8793a6;font-size:12.5px;line-height:1.6;padding:10px 6px;white-space:normal}
+  .lctag{display:inline-block;margin-right:5px;padding:0 6px;border-radius:5px;font-size:10.5px;
+        line-height:1.65;color:#9ed4ff;border:1px solid rgba(84,180,255,.42);background:rgba(84,180,255,.12)}
 
   /* ================= 全屏播放器（剧场） ================= */
   .theater{position:fixed;inset:0;z-index:46;background:#000;color:#fff;overflow:hidden;
@@ -1201,23 +1208,88 @@
 
 <!-- 新建媒体库 -->
 <div class="mask" id="mLib">
-  <div class="modal" style="width:min(600px,96vw)">
-    <h3>新建媒体库 <span>选一个目录，里面每个子文件夹会按名字匹配歌手照片</span></h3>
+  <div class="modal" style="width:min(640px,96vw)">
+    <h3>新建媒体库 <span id="lbSub">选一个目录，里面每个子文件夹会按名字匹配歌手照片</span></h3>
     <div class="body">
-      <div class="row">
-        <div class="field" style="flex:1;min-width:0"><span class="flabel">目录</span>
-          <input type="text" id="lbPath" placeholder="/mv/华语" style="flex:1;min-width:0;font:13px/1.4 Consolas,monospace">
+      <div class="seg lbkind" id="lbKind">
+        <button type="button" data-kind="local" class="on">本地目录</button>
+        <button type="button" data-kind="webdav">WebDAV</button>
+        <button type="button" data-kind="smb">SMB 共享</button>
+      </div>
+      <div id="lbLocal">
+        <div class="row">
+          <div class="field" style="flex:1;min-width:0"><span class="flabel">目录</span>
+            <input type="text" id="lbPath" placeholder="/mv/华语" style="flex:1;min-width:0;font:13px/1.4 Consolas,monospace">
+          </div>
         </div>
       </div>
-      <div class="row">
+      <div id="lbDav" class="lbremote" hidden>
+        <div class="row">
+          <div class="field" style="flex:1;min-width:0"><span class="flabel">地址</span>
+            <input type="text" id="lbUrl" placeholder="http://192.168.1.10:5005/dav" style="flex:1;min-width:0;font:13px/1.4 Consolas,monospace">
+          </div>
+        </div>
+        <div class="row">
+          <div class="field" style="flex:1;min-width:0"><span class="flabel">子目录</span>
+            <input type="text" id="lbDavSub" placeholder="可留空；例如 mv/华语" style="flex:1;min-width:0">
+          </div>
+        </div>
+        <div class="row">
+          <div class="field" style="flex:1;min-width:0"><span class="flabel">用户名</span>
+            <input type="text" id="lbDavUser" placeholder="没有密码可留空" style="flex:1;min-width:0" autocomplete="off">
+          </div>
+        </div>
+        <div class="row">
+          <div class="field" style="flex:1;min-width:0"><span class="flabel">密码</span>
+            <input type="password" id="lbDavPass" placeholder="留空表示无需认证" style="flex:1;min-width:0" autocomplete="new-password">
+          </div>
+        </div>
+      </div>
+      <div id="lbSmb" class="lbremote" hidden>
+        <div class="row">
+          <div class="field" style="flex:1;min-width:0"><span class="flabel">主机</span>
+            <input type="text" id="lbHost" placeholder="192.168.1.10 或 nas.local" style="flex:1;min-width:0;font:13px/1.4 Consolas,monospace">
+          </div>
+          <div class="field" style="flex:none"><span class="flabel">端口</span>
+            <input type="text" id="lbPort" placeholder="445" style="width:74px;text-align:center">
+          </div>
+        </div>
+        <div class="row">
+          <div class="field" style="flex:1;min-width:0"><span class="flabel">共享名</span>
+            <input type="text" id="lbShare" placeholder="例如 video" style="flex:1;min-width:0">
+          </div>
+        </div>
+        <div class="row">
+          <div class="field" style="flex:1;min-width:0"><span class="flabel">子目录</span>
+            <input type="text" id="lbSmbSub" placeholder="可留空；例如 MV/华语" style="flex:1;min-width:0">
+          </div>
+        </div>
+        <div class="row">
+          <div class="field" style="flex:1;min-width:0"><span class="flabel">用户名</span>
+            <input type="text" id="lbSmbUser" placeholder="没有密码可留空" style="flex:1;min-width:0" autocomplete="off">
+          </div>
+        </div>
+        <div class="row">
+          <div class="field" style="flex:1;min-width:0"><span class="flabel">密码</span>
+            <input type="password" id="lbSmbPass" placeholder="留空表示无需认证" style="flex:1;min-width:0" autocomplete="new-password">
+          </div>
+        </div>
+        <div class="row">
+          <div class="field" style="flex:1;min-width:0"><span class="flabel">域</span>
+            <input type="text" id="lbDomain" placeholder="可留空；域账号或 WORKGROUP" style="flex:1;min-width:0">
+          </div>
+        </div>
+      </div>
+      <div class="row" style="margin-top:11px">
         <div class="field" style="flex:1;min-width:0"><span class="flabel">名称</span>
           <input type="text" id="lbName" placeholder="例如：华语 MV（留空用目录名）" style="flex:1;min-width:0">
         </div>
       </div>
-      <div class="lbdirs" id="lbDirs"></div>
-      <div class="tiny" id="lbMsg" style="margin-top:8px;color:var(--dim)"></div>
+      <div class="lbdirs hide" id="lbDirs"></div>
+      <div class="tiny" id="lbMsg" style="margin-top:8px;color:var(--dim);line-height:1.5"></div>
     </div>
     <div class="foot">
+      <button id="lbTest" hidden>测试连接</button>
       <button id="lbCancel">取消</button>
       <button id="lbSave" class="primary">设为媒体库</button>
     </div>
@@ -2084,6 +2156,7 @@ async function openPreview(file){
         ready: false, autoplay: true, streaming: false};
   const gen = PV.gen;
   $('pTitle').textContent = (file || '').split(/[\\/]/).pop();
+  $('pPick').hidden = isRemFile(file);
   $('pSrc').style.display = (row.src || row.srt) ? '' : 'none';
   $('pSrc').textContent = row.src || (row.srt ? '本地字幕' : '');
   $('pSrc').className = 'srcbadge ' + srcCls(row.src || (row.srt ? '本地字幕' : ''));
@@ -2348,7 +2421,11 @@ $('kSrc').onchange = doPickSearch;
 $('kUse').onclick = applyPick;
 $('kClose').onclick = () => $('mPick').classList.remove('show');
 $('kAuto').onclick = () => { $('mPick').classList.remove('show'); redoFiles([PK.file]); };
-$('pPick').onclick = () => { if (PV.file) openPicker(PV.file); };
+$('pPick').onclick = () => {
+  if (!PV.file) return;
+  if (isRemFile(PV.file)){ alert('远程挂载的视频只读：可以在右侧直接修剪字幕、保存偏移，不能在这里重下歌词'); return; }
+  openPicker(PV.file);
+};
 
 /* ---- 代理设置 ---- */
 function proxyState(txt, cls){ $('proxyMsg').textContent = txt; $('proxyMsg').style.color = cls || ''; }
@@ -2512,7 +2589,15 @@ function renderLibHome(){
     art.append(shade, nm, del);
     const meta = document.createElement('div');
     meta.className = 'lcmeta';
-    meta.textContent = l.missing ? '目录不存在：' + l.path : `${l.artists || 0} 位歌手`;
+    if (l.missing) meta.textContent = '目录不存在：' + l.path;
+    else if (l.remote){
+      meta.textContent = '';
+      const tag = document.createElement('span');
+      tag.className = 'lctag';
+      tag.textContent = l.remote;
+      meta.append(tag, l.pending ? '连接中…' : `${l.artists || 0} 位歌手`);
+    }
+    else meta.textContent = `${l.artists || 0} 位歌手`;
     card.append(art, meta);
     card.onclick = () => { LIB.home = false; LIB.cur = l.id; renderLibTabs(); openLib(l.id); };
     card.onkeydown = ev => { if (ev.key === 'Enter'){ ev.preventDefault(); card.click(); } };
@@ -2561,6 +2646,25 @@ function renderLibHome(){
     if (!l.missing) loadHotRow(l, sec, token);
   });
   grid.appendChild(frag);
+  homePoll();
+}
+
+/* 远程库还没连上时，隔一会儿重新拉一次媒体库列表 */
+let _homePollT = 0, _homePollN = 0, _homePollSeq = -1;
+function homePoll(){
+  clearTimeout(_homePollT);
+  if (_homePollSeq !== LIB.homeSeq){ _homePollSeq = LIB.homeSeq; _homePollN = 0; }
+  if (!LIB.libs.some(l => l.remote && l.pending)) return;
+  if (_homePollN >= 12) return;        // 远程库一直连不上就别无限轮询了（约 15 秒）
+  _homePollN++;
+  _homePollT = setTimeout(async () => {
+    if (!LIB.home) return;
+    let r;
+    try { r = await (await fetch('/api/libs')).json(); } catch(e){ return; }
+    if (!r || !LIB.home || !Array.isArray(r.libs)) return;
+    LIB.libs = r.libs;
+    renderLibHome();
+  }, 1200);
 }
 
 function fmtFans(n){
@@ -2631,8 +2735,9 @@ function fillHotCol(box, list, l, kind){
     withCn(nm, a.name, a.cn);
     const meta = document.createElement('div');
     meta.className = 'am';
-    if (kind === 'lat') meta.textContent = a.latest ? fmtDay(a.latest) : (a.videos ? `${a.videos} 个 MV` : '空文件夹');
-    else meta.textContent = a.videos ? `${a.videos} 个 MV` : '空文件夹';
+    if (kind === 'lat') meta.textContent = a.latest ? fmtDay(a.latest)
+      : (a.videos == null ? '统计中…' : (a.videos ? `${a.videos} 个 MV` : '空文件夹'));
+    else meta.textContent = a.videos == null ? '统计中…' : (a.videos ? `${a.videos} 个 MV` : '空文件夹');
     card.append(ph, nm, meta);
     const go = () => openLib(l.id, a);
     card.onclick = go;
@@ -2661,6 +2766,19 @@ async function loadHotRow(l, sec, token, tries){
   if (!LIB.home || LIB.homeSeq !== token || sec._n !== n) return;
   const latBox = sec.querySelector('.hcol.lat .hscroll');
   const fanBox = sec.querySelector('.hcol.fan .hscroll');
+  if (r && r.error){
+    if ((tries || 0) < 8){
+      clearTimeout(sec._wt);
+      sec._wt = setTimeout(() => {
+        if (LIB.home && LIB.homeSeq === token && sec.isConnected) loadHotRow(l, sec, token, (tries || 0) + 1);
+      }, 3000);
+    }
+    if ((tries || 0) === 0 || !sec.querySelector('.hcard')){
+      const msg = `<div class="hline">${esc(r.error || '读取失败')}${(tries || 0) < 8 ? '，稍后重试…' : ''}</div>`;
+      [latBox, fanBox].forEach(b => { if (b) b.innerHTML = msg; });
+    }
+    return;
+  }
   const fanList = (r.artists || []).slice(0, n);
   const latList = (r.latest || []).slice(0, n);
   if (!fanList.length && !latList.length && !r.warming){ sec.remove(); return; }
@@ -2709,43 +2827,75 @@ async function libRemove(l){
   else { renderLibTabs(); renderLibHome(); }
 }
 
-async function openLib(id, thenArtist){
+async function openLib(id, thenArtist, tries){
+  tries = tries || 0;
   const lib = LIB.libs.find(l => l.id === id);
-  const seq = ++LIB.req;
-  setArtistBg('');
-  LIB.home = false;
-  LIB.cur = id;
-  LIB.artist = null;
-  $('libHome').hidden = true;
-  $('libMV').hidden = true;
-  $('libArtists').hidden = false;
-  $('libSearchWrap').hidden = false;
-  $('libEmpty').style.display = 'none';
-  $('libSearch').value = '';
-  $('libTitle').textContent = lib ? lib.name : '媒体库';
-  $('libHint').textContent = lib ? lib.path : '';
-  $('libStat').textContent = '';
-  renderLibTabs();
-  $('agrid').innerHTML = Array.from({length: 15}, () =>
-    '<div class="acard"><div class="aphoto loading"></div><div class="an">&nbsp;</div></div>').join('');
-  $('libBody').scrollTo({top: 0});
+  if (!tries){
+    LIB._seq = ++LIB.req;
+    clearTimeout(LIB.pollT);
+    setArtistBg('');
+    LIB.home = false;
+    LIB.cur = id;
+    LIB.artist = null;
+    $('libHome').hidden = true;
+    $('libMV').hidden = true;
+    $('libArtists').hidden = false;
+    $('libSearchWrap').hidden = false;
+    $('libEmpty').style.display = 'none';
+    $('libSearch').value = '';
+    $('libTitle').textContent = lib ? lib.name : '媒体库';
+    $('libHint').textContent = lib ? lib.path : '';
+    $('libStat').textContent = '';
+    renderLibTabs();
+    $('agrid').innerHTML = Array.from({length: 15}, () =>
+      '<div class="acard"><div class="aphoto loading"></div><div class="an">&nbsp;</div></div>').join('');
+    $('libBody').scrollTo({top: 0});
+  }
+  const seq = LIB._seq;
   let r;
   try { r = await (await fetch('/api/library?id=' + encodeURIComponent(id))).json(); }
   catch(e){ r = {error: '加载失败：' + e}; }
-  if (seq !== LIB.req) return;
+  if (seq !== LIB.req || LIB.home || LIB.cur !== id) return;
+  clearTimeout(LIB.pollT);
   if (r.error){
+    LIB._pending = 0;
     LIB.artists = [];
     $('libStat').textContent = '';
     $('agrid').innerHTML = '';
     $('libEmpty').style.display = '';
     $('libEmpty').innerHTML = '';
     $('libEmpty').textContent = r.error;
+    if (tries === 0 && LIB.cur === id){
+      const rb = document.createElement('button');
+      rb.className = 'lbtn';
+      rb.textContent = '重试';
+      rb.onclick = () => openLib(id);
+      $('libEmpty').appendChild(rb);
+    }
     return;
   }
+  const pending = r.pending || 0;
+  LIB._pending = pending;
   LIB.artists = r.artists || [];
-  $('libStat').textContent = `${r.total || 0} 位歌手 · ${r.total_videos || 0} 个 MV`;
-  renderArtists(LIB.artists);
-  if (thenArtist){
+  $('libStat').textContent = `${r.total || 0} 位歌手 · ${r.total_videos || 0} 个 MV` +
+    (pending ? ` · 还有 ${pending} 位统计中…` : '');
+  const kw = $('libSearch').value.trim().toLowerCase();
+  const shown = kw ? LIB.artists.filter(a => ((a.name || '') + ' ' + (a.cn || '')).toLowerCase().includes(kw)) : LIB.artists;
+  renderArtists(shown);
+  if (lib){
+    const lp = (r.lib && r.lib.path) || lib.path || '';
+    $('libHint').textContent = lp + (kw ? ` · 筛出 ${shown.length} 位` : '');
+  }
+  // 远程库的 MV 数在后台统计：还有没统计完的就过一会儿再拉一次
+  if (pending > 0 && tries < 60){
+    LIB.pollT = setTimeout(() => {
+      if (!LIB.home && LIB.cur === id && LIB._seq === seq){
+        if (!$('libMV').hidden || document.hidden) return;
+        openLib(id, null, tries + 1);
+      }
+    }, 1500);
+  }
+  if (thenArtist && !tries){
     const hit = LIB.artists.find(x => x.name === thenArtist.name) || thenArtist;
     openArtist(hit);
   }
@@ -2789,7 +2939,7 @@ function renderArtists(list){
     withCn(nm, a.name, a.cn);
     const meta = document.createElement('div');
     meta.className = 'am';
-    meta.textContent = a.videos ? `${a.videos} 个 MV` : '空文件夹';
+    meta.textContent = a.videos == null ? '统计中…' : (a.videos ? `${a.videos} 个 MV` : '空文件夹');
     card.append(ph, nm, meta);
     card.onclick = () => openArtist(a);
     card.onkeydown = ev => { if (ev.key === 'Enter'){ ev.preventDefault(); openArtist(a); } };
@@ -2814,6 +2964,7 @@ function backToWall(){
   $('libMV').hidden = true;
   $('libArtists').hidden = false;
   $('libBody').scrollTo({top: 0});
+  if (LIB.cur && LIB._pending > 0 && !LIB.home) openLib(LIB.cur, null, 1);
 }
 
 async function openArtist(a){
@@ -2872,7 +3023,22 @@ async function openArtist(a){
     img.decoding = 'async';
     img.alt = '';
     img.src = '/api/thumb?file=' + encodeURIComponent(v.file);
-    img.onerror = () => { img.onerror = null; img.remove(); thumb.classList.add('noimg'); };
+    if (isRemFile(v.file)){
+      // 远程视频缩略图是后台现截的，还没好时返回 404：隔一会儿换个地址重试
+      let tt = 0;
+      img.onload = () => { img.style.visibility = ''; };
+      img.onerror = () => {
+        if (tt >= 6 || !img.isConnected){ img.onerror = null; img.remove(); thumb.classList.add('noimg'); return; }
+        tt++;
+        img.style.visibility = 'hidden';
+        setTimeout(() => {
+          if (!img.isConnected || thumb.classList.contains('noimg')) return;
+          img.src = '/api/thumb?file=' + encodeURIComponent(v.file) + '&_=' + Date.now();
+        }, 1200 + tt * 600);
+      };
+    } else {
+      img.onerror = () => { img.onerror = null; img.remove(); thumb.classList.add('noimg'); };
+    }
     thumb.appendChild(img);
     const play = document.createElement('span');
     play.className = 'mplay';
@@ -3058,54 +3224,6 @@ async function embyExport(name){
   finally { btn.disabled = false; btn.textContent = old; }
 }
 
-/* 新建媒体库：目录选择弹窗 */
-function openLibModal(){
-  $('lbPath').value = '';
-  $('lbName').value = '';
-  $('lbName').dataset.auto = '1';
-  $('lbMsg').textContent = '';
-  $('lbDirs').innerHTML = '';
-  $('mLib').classList.add('show');
-  lbGo('');
-}
-
-async function lbGo(path){
-  let r;
-  try { r = await (await fetch('/api/browse?path=' + encodeURIComponent(path || ''))).json(); }
-  catch(e){ $('lbMsg').textContent = '读取目录失败：' + e; return; }
-  if (r.error){ $('lbMsg').textContent = r.error; return; }
-  lbCur = r.path;
-  $('lbPath').value = r.path;
-  const nameEl = $('lbName');
-  if (!nameEl.value.trim() || nameEl.dataset.auto === '1'){
-    nameEl.value = r.path.split(/[\\/]/).filter(Boolean).pop() || r.path;
-    nameEl.dataset.auto = '1';
-  }
-  const box = $('lbDirs');
-  box.innerHTML = '';
-  if (r.parent && r.parent !== r.path){
-    const up = document.createElement('a');
-    up.innerHTML = '↩ <span>.. 上一层</span>';
-    up.onclick = () => lbGo(r.parent);
-    box.appendChild(up);
-  }
-  const dirs = (r.items || []).filter(x => x.type === 'dir');
-  if (!dirs.length){
-    const t = document.createElement('div');
-    t.className = 'tiny';
-    t.style.cssText = 'padding:6px 8px';
-    t.textContent = '这里没有子目录（也可以直接点「设为媒体库」用当前目录）';
-    box.appendChild(t);
-  }
-  dirs.forEach(it => {
-    const a = document.createElement('a');
-    a.innerHTML = `📁 <span>${esc(it.name)}</span><span class="n">${it.videos ? it.videos + ' 个视频' : ''}</span>`;
-    a.onclick = () => lbGo(it.path);
-    box.appendChild(a);
-  });
-  $('lbMsg').textContent = `当前：${r.path}（里面 ${dirs.length} 个子文件夹，每个子文件夹算一位歌手）`;
-}
-
 /* 媒体库事件绑定 */
 $('btnLib').onclick = () => { LIB.home = true; switchView('lib'); };
 $('libExit').onclick = () => switchView('lyrics');
@@ -3140,24 +3258,211 @@ $('libSearch').addEventListener('input', () => {
   const lib = LIB.libs.find(l => l.id === LIB.cur);
   $('libHint').textContent = lib ? (lib.path + (kw ? ` · 筛出 ${list.length} 位` : '')) : '';
 });
-$('lbCancel').onclick = () => $('mLib').classList.remove('show');
+/* 新建媒体库：本地目录 / WebDAV / SMB 远程挂载 */
+const LB = {kind: 'local', test: 0};
+
+function isRemFile(f){ return /^(dav|smb):\/\//i.test(String(f || '')); }
+
+function lbKindSet(kind){
+  LB.kind = kind;
+  LB.test++;
+  document.querySelectorAll('#lbKind button').forEach(b => b.classList.toggle('on', b.dataset.kind === kind));
+  $('lbLocal').hidden = kind !== 'local';
+  $('lbDav').hidden = kind !== 'webdav';
+  $('lbSmb').hidden = kind !== 'smb';
+  $('lbTest').hidden = kind === 'local';
+  $('lbDirs').innerHTML = '';
+  $('lbDirs').classList.add('hide');
+  $('lbMsg').textContent = '';
+  $('lbSub').textContent = kind === 'local'
+    ? '选一个目录，里面每个子文件夹会按名字匹配歌手照片'
+    : (kind === 'webdav'
+        ? '挂载 WebDAV 文件夹：视频边读边播、不整文件下载，目录列表有缓存'
+        : '挂载 SMB / Windows 共享文件夹：视频边读边播、不整文件下载，目录列表有缓存');
+  $('lbName').value = '';
+  $('lbName').dataset.auto = '1';
+  $('lbName').placeholder = kind === 'local' ? '例如：华语 MV（留空用目录名）'
+    : (kind === 'webdav' ? '例如：华语 MV（留空用子目录名）' : '例如：NAS 电影（留空用子目录或共享名）');
+  $('lbSave').textContent = kind === 'local' ? '设为媒体库' : '连接并设为媒体库';
+}
+
+function openLibModal(){
+  $('lbPath').value = '';
+  $('mLib').classList.add('show');
+  lbKindSet('local');
+  lbGo('');
+}
+
+async function lbGo(path){
+  if (LB.kind !== 'local') return;
+  let r;
+  try { r = await (await fetch('/api/browse?path=' + encodeURIComponent(path || ''))).json(); }
+  catch(e){ if (LB.kind === 'local') $('lbMsg').textContent = '读取目录失败：' + e; return; }
+  if (LB.kind !== 'local') return;
+  if (r.error){ $('lbMsg').textContent = r.error; return; }
+  lbCur = r.path;
+  $('lbPath').value = r.path;
+  const nameEl = $('lbName');
+  if (!nameEl.value.trim() || nameEl.dataset.auto === '1'){
+    nameEl.value = r.path.split(/[\\/]/).filter(Boolean).pop() || r.path;
+    nameEl.dataset.auto = '1';
+  }
+  const box = $('lbDirs');
+  box.innerHTML = '';
+  box.classList.remove('hide');
+  if (r.parent && r.parent !== r.path){
+    const up = document.createElement('a');
+    up.innerHTML = '↩ <span>.. 上一层</span>';
+    up.onclick = () => lbGo(r.parent);
+    box.appendChild(up);
+  }
+  const dirs = (r.items || []).filter(x => x.type === 'dir');
+  if (!dirs.length){
+    const t = document.createElement('div');
+    t.className = 'tiny';
+    t.style.cssText = 'padding:6px 8px';
+    t.textContent = '这里没有子目录（也可以直接点「设为媒体库」用当前目录）';
+    box.appendChild(t);
+  }
+  dirs.forEach(it => {
+    const a = document.createElement('a');
+    a.innerHTML = `📁 <span>${esc(it.name)}</span><span class="n">${it.videos ? it.videos + ' 个视频' : ''}</span>`;
+    a.onclick = () => lbGo(it.path);
+    box.appendChild(a);
+  });
+  $('lbMsg').textContent = `当前：${r.path}（里面 ${dirs.length} 个子文件夹，每个子文件夹算一位歌手）`;
+}
+
+function lbForm(){
+  const kind = LB.kind;
+  const body = {kind, name: $('lbName').value.trim()};
+  if (kind === 'webdav'){
+    body.url = $('lbUrl').value.trim();
+    body.subpath = $('lbDavSub').value.trim();
+    body.user = $('lbDavUser').value.trim();
+    body.pass = $('lbDavPass').value;
+  } else {
+    body.host = $('lbHost').value.trim();
+    body.port = $('lbPort').value.trim() || '445';
+    body.share = $('lbShare').value.trim();
+    body.subpath = $('lbSmbSub').value.trim();
+    body.user = $('lbSmbUser').value.trim();
+    body.pass = $('lbSmbPass').value;
+    body.domain = $('lbDomain').value.trim();
+  }
+  return body;
+}
+
+function lbCheck(body){
+  if (!body.kind || body.kind === 'local') return true;
+  if (body.kind === 'webdav'){
+    if (!body.url){ $('lbMsg').textContent = '请填写 WebDAV 地址（例如 http://192.168.1.10:5005/dav）'; return false; }
+  } else {
+    if (!body.host){ $('lbMsg').textContent = '请填写 SMB 主机（IP 或域名）'; return false; }
+    if (!body.share){ $('lbMsg').textContent = '请填写共享名（例如 video）'; return false; }
+  }
+  return true;
+}
+
+function lbAutoName(body){
+  let nm = '';
+  if (body.subpath) nm = body.subpath.split(/[\\/]/).filter(Boolean).pop() || '';
+  if (!nm && body.kind === 'smb') nm = body.share || '';
+  if (!nm && body.url){
+    try {
+      const raw = /^https?:\/\//i.test(body.url) ? body.url : ('http://' + body.url);
+      const u = new URL(raw);
+      const segs = (u.pathname || '').split('/').filter(Boolean);
+      nm = segs.length ? decodeURIComponent(segs[segs.length - 1]) : '';
+      if (!nm && !u.pathname.replace(/\/+$/, '')) nm = u.hostname || '';
+    } catch(e){ nm = ''; }
+  }
+  return nm;
+}
+
+$('lbKind').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-kind]');
+  if (b && b.dataset.kind !== LB.kind) lbKindSet(b.dataset.kind);
+});
+
+$('lbTest').onclick = async () => {
+  const body = lbForm();
+  body.action = 'test';
+  if (!lbCheck(body)) return;
+  const tk = ++LB.test;
+  const btn = $('lbTest');
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '连接中…';
+  $('lbMsg').textContent = '正在连接远程目录（网络慢时最多等 10 秒左右）…';
+  $('lbDirs').innerHTML = '';
+  $('lbDirs').classList.add('hide');
+  try {
+    const r = await post('/api/libs', body);
+    if (tk !== LB.test) return;
+    if (!r.ok){ $('lbMsg').textContent = r.error || '连接失败'; return; }
+    const dirs = r.dirs || [];
+    const total = r.dir_count || dirs.length;
+    if (!dirs.length){
+      $('lbMsg').textContent = `连接成功，但这个目录下没有子文件夹（直属视频 ${r.root_videos || 0} 个）`;
+    } else {
+      const box = $('lbDirs');
+      box.innerHTML = '';
+      dirs.forEach(nm => {
+        const d = document.createElement('div');
+        d.className = 'res';
+        d.textContent = '📁 ' + nm;
+        box.appendChild(d);
+      });
+      box.classList.remove('hide');
+      $('lbMsg').textContent = `连接成功：${total} 个子文件夹` +
+        (total > dirs.length ? `（只列出前 ${dirs.length} 个）` : '') +
+        '，每个子文件夹算一位歌手';
+    }
+    if ($('lbName').dataset.auto === '1'){
+      const nm = lbAutoName(body);
+      if (nm) $('lbName').value = nm;
+      $('lbName').dataset.auto = '1';
+    }
+  } catch(e){ if (tk === LB.test) $('lbMsg').textContent = '连接失败：' + e; }
+  finally { if (tk === LB.test){ btn.disabled = false; btn.textContent = old; } }
+};
+
+$('lbCancel').onclick = () => { LB.test++; $('mLib').classList.remove('show'); };
+$('mLib').addEventListener('click', e => { if (e.target === $('mLib')) $('mLib').classList.remove('show'); });
 $('lbName').addEventListener('input', () => { $('lbName').dataset.auto = '0'; });
 $('lbPath').addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDefault(); lbGo($('lbPath').value.trim()); } });
 $('lbPath').addEventListener('change', () => { lbGo($('lbPath').value.trim()); });
 $('lbSave').onclick = async () => {
-  const path = $('lbPath').value.trim();
-  const name = $('lbName').value.trim();
-  if (!path){ $('lbMsg').textContent = '请先选择一个目录'; return; }
-  $('lbSave').disabled = true;
+  const body = lbForm();
+  body.action = 'add';
+  if (LB.kind === 'local'){
+    body.path = $('lbPath').value.trim();
+    if (!body.path){ $('lbMsg').textContent = '请先选择一个目录'; return; }
+  } else if (!lbCheck(body)) return;
+  const btn = $('lbSave');
+  const old = btn.textContent;
+  const remote = LB.kind !== 'local';
+  btn.disabled = true;
+  if (remote){
+    btn.textContent = '连接中…';
+    $('lbMsg').textContent = '正在连接远程目录并读取列表…';
+  }
   try {
-    const r = await post('/api/libs', {action: 'add', path, name});
+    const r = await post('/api/libs', body);
     if (!r.ok){ $('lbMsg').textContent = r.error || '保存失败'; return; }
     $('mLib').classList.remove('show');
-    LIB.cur = r.lib.id;
+    const nid = (r.lib && r.lib.id) || '';
     LIB.loaded = false;
     await loadLibs();
+    if (remote && nid && LIB.libs.some(l => l.id === nid)){
+      LIB.home = false;
+      LIB.cur = nid;
+      renderLibTabs();
+      openLib(nid);
+    }
   } catch(e){ $('lbMsg').textContent = '保存失败：' + e; }
-  finally { $('lbSave').disabled = false; }
+  finally { btn.disabled = false; btn.textContent = old; }
 };
 
 /* ================= 全屏播放器（剧场） ================= */

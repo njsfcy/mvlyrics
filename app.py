@@ -10,6 +10,7 @@ MV 歌词字幕自动下载 —— Web 版（给 Docker / 极空间用）
   MVS_PORT=20213 MVS_ROOT=/mv python app.py
 """
 import os
+import sys
 import csv
 import io
 import html
@@ -24,12 +25,26 @@ import subprocess
 import queue
 import threading
 import importlib.util
+import xml.etree.ElementTree as ET
 from importlib.machinery import SourceFileLoader
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, unquote, quote
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# 极空间这类增量部署（只传 /app 下的文件）时，SMB 依赖可以放在 /app/vendor；正式镜像已装进 site-packages
+_VENDOR = os.path.join(HERE, 'vendor')
+_vpaths = []
+if os.path.isdir(_VENDOR):
+    _vpaths.append(_VENDOR)
+    # 解压工具可能多套一层目录（vendor/<压缩包名>/smbclient/...），也认
+    for _d in sorted(os.listdir(_VENDOR)):
+        _p = os.path.join(_VENDOR, _d)
+        if os.path.isdir(_p) and os.path.isdir(os.path.join(_p, 'smbclient')):
+            _vpaths.append(_p)
+for _p in reversed(_vpaths):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 CORE_PATH = os.environ.get('MVS_CORE') or os.path.join(HERE, 'core.pyw')
 PORT = int(os.environ.get('MVS_PORT', '20213'))
 ROOT = os.path.normpath(os.environ.get('MVS_ROOT', '/mv'))   # 容器里挂载 MV 的目录
@@ -40,7 +55,7 @@ _spec = importlib.util.spec_from_loader('mvs_core', _loader)
 core = importlib.util.module_from_spec(_spec)
 _loader.exec_module(core)
 
-VERSION = '4.7'
+VERSION = '4.8'
 
 # ---------------- 配置（网页端可改） ----------------
 CFG_PATH = os.environ.get('MVS_CONFIG') or os.path.join(HERE, 'settings.json')
@@ -261,10 +276,17 @@ def probe_media(path):
     return info
 
 
-def stream_cmd(exe, path, info, mode, start=0.0):
-    """拼「直接推流」的 ffmpeg 命令：fMP4 碎片化输出到 stdout。"""
-    cmd = [exe, '-hide_banner', '-nostdin', '-v', 'error', '-i', path]
-    if start and start > 0.05:
+def stream_cmd(exe, path, info, mode, start=0.0, input_seek=False):
+    """拼「直接推流」的 ffmpeg 命令：fMP4 碎片化输出到 stdout。
+
+    input_seek=True 时把 -ss 放在 -i 前面（输入侧 seek），网络挂载的 MKV/TS
+    可以直接按 Range 跳到目标位置，不用从头把整段读一遍。
+    """
+    cmd = [exe, '-hide_banner', '-nostdin', '-v', 'error']
+    if input_seek and start and start > 0.05:
+        cmd += ['-ss', f'{start:.3f}']
+    cmd += ['-i', path]
+    if not input_seek and start and start > 0.05:
         # 输出侧 seek：从指定时间精确开流，时间戳重新从 0 算
         cmd += ['-ss', f'{start:.3f}']
     cmd += ['-map', '0:v:0?', '-map', '0:a:0?']
@@ -510,7 +532,8 @@ def load_libs():
         with open(LIB_PATH, 'r', encoding='utf-8') as f:
             d = json.load(f)
         libs = d.get('libs') if isinstance(d, dict) else None
-        return [x for x in (libs or []) if isinstance(x, dict) and x.get('path')]
+        return [x for x in (libs or []) if isinstance(x, dict)
+                and (x.get('path') or x.get('kind') in REMOTE_KINDS)]
     except Exception:
         return []
 
@@ -528,6 +551,1204 @@ def lib_id(path):
 
 def find_lib(lid):
     return next((x for x in load_libs() if x.get('id') == lid), None)
+
+# ================= 网络挂载（WebDAV / SMB） =================
+# 目标：不依赖容器特权（不能 mount.cifs/davfs2），用纯用户态协议访问远程目录。
+# 效率要点：
+#   - 目录列表带内存 + 磁盘缓存（TTL 5 分钟，过期先返回旧值再后台刷新，单飞去重）
+#   - 统计歌手视频数放后台线程池逐目录预热，接口不等全部扫完（pending 计数，前端轮询）
+#   - 视频播放不整文件下载：HTTP Range / SMB seek 按需读 256KB 块直接转发
+#   - 缩略图后台生成 + 限并发 + 磁盘缓存，接口只短暂等待，没生成好就返回空，前端隔一会儿重试
+REMOTE_KINDS = ('webdav', 'smb')
+REMOTE_CACHE_DIR = os.path.join(PHOTO_DIR, 'remote_cache')
+REMOTE_CONNECT_TIMEOUT = float(os.environ.get('MVS_REMOTE_CONNECT_TIMEOUT') or 6)
+REMOTE_READ_TIMEOUT = float(os.environ.get('MVS_REMOTE_READ_TIMEOUT') or 30)
+REMOTE_LIST_TTL = float(os.environ.get('MVS_REMOTE_TTL') or 300)
+REMOTE_CHUNK = 262144
+os.environ.setdefault('SMB_EXPERIMENTAL_TRANSPORT_RECEIVE_TIMEOUT', '35')
+
+
+class RemoteError(Exception):
+    pass
+
+
+_r_gust = threading.RLock()
+_r_mem = {}            # (libid, endpoint, rel) -> {'ts': float, 'entries': [...]}
+_r_inflight = {}       # same key -> Event
+_r_last_err = {}       # same key -> (ts, msg)
+_r_adapters = {}
+_r_sem = {}
+_r_exec = ThreadPoolExecutor(max_workers=8, thread_name_prefix='rfs')
+_r_thumb_exec = ThreadPoolExecutor(max_workers=2, thread_name_prefix='rthumb')
+_r_thumb_pending = {}  # key -> Event
+_r_thumb_lock = threading.RLock()
+_smb_locks = {}
+
+
+def lib_kind(lib):
+    k = (lib or {}).get('kind') or 'local'
+    return k if k in REMOTE_KINDS else 'local'
+
+
+def is_remote_lib(lib):
+    return lib_kind(lib) != 'local'
+
+
+def _norm_rel(s):
+    s = (s or '').replace('\\', '/')
+    parts = []
+    for seg in s.split('/'):
+        if seg in ('', '.'):
+            continue
+        if seg == '..' or '\x00' in seg:
+            raise RemoteError('路径不合法')
+        parts.append(seg)
+    return '/'.join(parts)
+
+
+def _remote_scheme(kind):
+    return 'dav' if kind == 'webdav' else 'smb'
+
+
+def lib_display(lib):
+    k = lib_kind(lib)
+    if k == 'local':
+        return lib.get('path') or ''
+    if k == 'webdav':
+        base = (lib.get('url') or '').strip().rstrip('/')
+        sub = (lib.get('subpath') or '').strip('/')
+        return base + ('/' + sub if sub else '')
+    port = int(lib.get('port') or 445)
+    hp = lib.get('host') or ''
+    if port and port != 445:
+        hp += ':' + str(port)
+    sub = (lib.get('subpath') or '').strip('/')
+    return f"smb://{hp}/{lib.get('share') or ''}" + ('/' + sub if sub else '')
+
+
+def _remote_endpoint(lib):
+    k = lib_kind(lib)
+    if k == 'webdav':
+        return (lib.get('url') or '').strip().rstrip('/') + '|' + (lib.get('subpath') or '').strip('/')
+    return (f"{lib.get('host') or ''}:{int(lib.get('port') or 445)}\\{lib.get('share') or ''}"
+            + '|' + (lib.get('subpath') or '').strip('/'))
+
+
+def vpath(lib, rel=''):
+    rel = _norm_rel(rel) if rel else ''
+    return f"{_remote_scheme(lib_kind(lib))}://{lib.get('id')}/" + rel
+
+
+def is_remote_path(p):
+    return isinstance(p, str) and (p.startswith('dav://') or p.startswith('smb://'))
+
+
+def parse_vpath(raw):
+    """dav://<libid>/<rel> → (lib, rel)；非法或媒体库不存在返回 (None, None)。"""
+    if not isinstance(raw, str):
+        return None, None
+    m = re.match(r'^(dav|smb)://([0-9a-fA-F]{4,32})(?:/(.*))?$', raw.strip(), re.S)
+    if not m:
+        return None, None
+    kind = 'webdav' if m.group(1) == 'dav' else 'smb'
+    lib = find_lib(m.group(2))
+    if not lib or lib_kind(lib) != kind:
+        return None, None
+    try:
+        rel = _norm_rel(m.group(3) or '')
+    except RemoteError:
+        return None, None
+    return lib, rel
+
+
+def _r_cache_file(lib, rel):
+    key = hashlib.sha1(f"{lib.get('id')}|{lib_kind(lib)}|{_remote_endpoint(lib)}|{rel}".encode('utf-8')).hexdigest()
+    return os.path.join(REMOTE_CACHE_DIR, key + '.json')
+
+
+def _r_mem_key(lib, rel):
+    return (lib.get('id'), _remote_endpoint(lib), rel)
+
+
+def _r_norm_entries(entries):
+    out = []
+    for e in entries or []:
+        if not isinstance(e, dict):
+            continue
+        name = str(e.get('name') or '')
+        if not name or name in ('.', '..') or '/' in name or '\\' in name or '\x00' in name:
+            continue
+        out.append({'name': name, 'is_dir': bool(e.get('is_dir')),
+                    'size': int(e.get('size') or 0), 'mtime': float(e.get('mtime') or 0)})
+    out.sort(key=lambda x: x['name'].lower())
+    return out
+
+
+def _r_get_cache(lib, rel):
+    key = _r_mem_key(lib, rel)
+    with _r_gust:
+        rec = _r_mem.get(key)
+    if rec is not None:
+        return rec
+    try:
+        fp = _r_cache_file(lib, rel)
+        if os.path.isfile(fp):
+            with open(fp, 'r', encoding='utf-8') as f:
+                d = json.load(f)
+            if isinstance(d, dict) and isinstance(d.get('entries'), list):
+                rec = {'ts': float(d.get('ts') or 0), 'entries': _r_norm_entries(d.get('entries'))}
+                with _r_gust:
+                    _r_mem[key] = rec
+                return rec
+    except Exception:
+        pass
+    return None
+
+
+def _r_put_cache(lib, rel, rec):
+    key = _r_mem_key(lib, rel)
+    with _r_gust:
+        _r_mem[key] = rec
+    try:
+        os.makedirs(REMOTE_CACHE_DIR, exist_ok=True)
+        fp = _r_cache_file(lib, rel)
+        tmp = fp + f'.tmp{threading.get_ident()}'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'ts': rec['ts'], 'entries': rec['entries']}, f, ensure_ascii=False)
+        os.replace(tmp, fp)
+    except Exception:
+        pass
+
+
+def _r_fresh(rec):
+    return bool(rec) and (time.time() - float(rec.get('ts') or 0) < REMOTE_LIST_TTL)
+
+
+def _r_sem_for(lib):
+    with _r_gust:
+        s = _r_sem.get(lib.get('id'))
+        if s is None:
+            s = threading.BoundedSemaphore(3 if lib_kind(lib) == 'smb' else 6)
+            _r_sem[lib.get('id')] = s
+        return s
+
+
+def _r_fetch(lib, rel, join=True):
+    """同步拉一次目录列表，更新缓存。同一目录同时只有一个请求，其它调用等结果。"""
+    key = _r_mem_key(lib, rel)
+    with _r_gust:
+        ev = _r_inflight.get(key)
+        owner = ev is None
+        if owner:
+            ev = threading.Event()
+            _r_inflight[key] = ev
+    if not owner:
+        if not join:
+            return None
+        ev.wait(REMOTE_CONNECT_TIMEOUT + REMOTE_READ_TIMEOUT + 6)
+        rec = _r_get_cache(lib, rel)
+        if rec is not None:
+            return rec
+        with _r_gust:
+            err = _r_last_err.get(key)
+        raise RemoteError(err[1] if err else '读取远程目录超时')
+    try:
+        sem = _r_sem_for(lib)
+        if not sem.acquire(timeout=REMOTE_CONNECT_TIMEOUT + REMOTE_READ_TIMEOUT + 10):
+            raise RemoteError('远程挂载正忙，请稍后再试')
+        try:
+            entries = _remote_adapter(lib).listdir(rel)
+        finally:
+            sem.release()
+        rec = {'ts': time.time(), 'entries': _r_norm_entries(entries)}
+        _r_put_cache(lib, rel, rec)
+        with _r_gust:
+            _r_last_err.pop(key, None)
+        return rec
+    except RemoteError as e:
+        with _r_gust:
+            _r_last_err[key] = (time.time(), str(e)[:200])
+        raise
+    except Exception as e:
+        msg = f'读取远程目录失败：{type(e).__name__}: {str(e)[:120]}'
+        with _r_gust:
+            _r_last_err[key] = (time.time(), msg)
+        raise RemoteError(msg) from e
+    finally:
+        with _r_gust:
+            _r_inflight.pop(key, None)
+        ev.set()
+
+
+def _r_schedule(lib, rel):
+    key = _r_mem_key(lib, rel)
+    with _r_gust:
+        if key in _r_inflight:
+            return
+
+    def job():
+        try:
+            _r_fetch(lib, rel, join=False)
+        except Exception:
+            pass
+    try:
+        _r_exec.submit(job)
+    except Exception:
+        pass
+
+
+def r_entries(lib, rel='', refresh=False, wait=True):
+    """返回 (entries, stale)。refresh=True 强制同步刷新（失败时退回旧缓存）。"""
+    rel = _norm_rel(rel) if rel else ''
+    rec = _r_get_cache(lib, rel)
+    if refresh:
+        try:
+            rec2 = _r_fetch(lib, rel)
+            return rec2['entries'], False
+        except RemoteError:
+            if rec is not None:
+                return rec['entries'], True
+            raise
+    if rec is not None:
+        if _r_fresh(rec):
+            return rec['entries'], False
+        _r_schedule(lib, rel)
+        return rec['entries'], True
+    if not wait:
+        _r_schedule(lib, rel)
+        return None, False
+    rec2 = _r_fetch(lib, rel)
+    return rec2['entries'], False
+
+
+def r_peek_entry(lib, rel, fetch=True):
+    """从父目录缓存里找文件条目（避免为取大小/时间再发一次请求）。"""
+    rel = _norm_rel(rel) if rel else ''
+    if not rel:
+        return {'name': '', 'is_dir': True, 'size': 0, 'mtime': 0.0}
+    parent, _, name = rel.rpartition('/')
+    rec = _r_get_cache(lib, parent)
+    if rec is not None:
+        for e in rec['entries']:
+            if e.get('name') == name:
+                return e
+    if not fetch:
+        return None
+    try:
+        rec2 = _r_fetch(lib, parent)
+        for e in rec2['entries']:
+            if e.get('name') == name:
+                return e
+    except RemoteError:
+        pass
+    try:
+        return _remote_adapter(lib).stat(rel)
+    except Exception:
+        return None
+
+
+def _http_date_ts(s):
+    try:
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime((s or '').strip())
+        if dt is None:
+            return 0.0
+        if dt.tzinfo is None:
+            import calendar
+            return float(calendar.timegm(dt.timetuple()))
+        return float(dt.timestamp())
+    except Exception:
+        return 0.0
+
+
+def _dt_ts(dt):
+    try:
+        if dt is None:
+            return 0.0
+        if getattr(dt, 'tzinfo', None) is None:
+            import calendar
+            return float(calendar.timegm(dt.timetuple()))
+        return float(dt.timestamp())
+    except Exception:
+        return 0.0
+
+
+def _local_tag(el):
+    t = getattr(el, 'tag', '') or ''
+    return t.rsplit('}', 1)[-1].lower()
+
+
+def _dav_http_err(resp):
+    code = resp.status_code
+    if code == 401:
+        return RemoteError('认证失败：用户名或密码不对（有些 NAS 的 WebDAV 需要单独开启或使用应用密码）')
+    if code == 403:
+        return RemoteError('没有权限访问这个 WebDAV 目录')
+    if code == 404:
+        return RemoteError('路径不存在（检查 WebDAV 地址和子目录）')
+    if code == 405:
+        return RemoteError('服务器不接受 WebDAV 请求（确认 WebDAV 服务已开启）')
+    if code == 507:
+        return RemoteError('WebDAV 服务器存储空间不足')
+    return RemoteError(f'WebDAV 返回 HTTP {code}')
+
+
+def _dav_net_err(exc):
+    try:
+        import requests
+    except Exception:
+        requests = None
+    if requests is not None:
+        if isinstance(exc, requests.exceptions.ConnectTimeout):
+            return '连接超时（检查地址、端口和防火墙）'
+        if isinstance(exc, requests.exceptions.ReadTimeout):
+            return '读取超时（服务器响应太慢）'
+        if isinstance(exc, requests.exceptions.SSLError):
+            return 'SSL 证书校验失败'
+        if isinstance(exc, requests.exceptions.ConnectionError):
+            return '无法连接（地址/端口不对，或 WebDAV 服务未开启）'
+    return f'{type(exc).__name__}: {str(exc)[:120]}'
+
+
+class _DavFS:
+    _PROPFIND_BODY = ('<?xml version="1.0" encoding="utf-8"?>'
+                      '<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/>'
+                      '<d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>')
+
+    def __init__(self, lib):
+        self.lib = lib
+        self.url = (lib.get('url') or '').strip().rstrip('/')
+        self.sub = _norm_rel(lib.get('subpath'))
+        self.user = (lib.get('user') or '').strip()
+        self.pw = lib.get('pass') or ''
+        self.key = f"{lib.get('id')}|{self.url}|{self.sub}|{self.user}"
+        self._tl = threading.local()
+        self._amode = 'auto'
+        self._verify = True
+        self._vlock = threading.Lock()
+
+    def _session(self):
+        import requests
+        tl = self._tl
+        s = getattr(tl, 's', None)
+        if s is None or getattr(tl, 'k', None) != self.key:
+            s = requests.Session()
+            s.trust_env = False          # 局域网直连，不走容器里的 YouTube 代理
+            ad = requests.adapters.HTTPAdapter(pool_connections=2, pool_maxsize=4)
+            s.mount('http://', ad)
+            s.mount('https://', ad)
+            tl.s = s
+            tl.k = self.key
+        return s
+
+    def _url(self, rel=''):
+        parts = []
+        if self.sub:
+            parts += [quote(x, safe='') for x in self.sub.split('/')]
+        if rel:
+            parts += [quote(x, safe='') for x in rel.split('/')]
+        return self.url + ('/' + '/'.join(parts) if parts else '')
+
+    def _auth(self):
+        import requests
+        if not self.user:
+            return None
+        if self._amode == 'digest':
+            return requests.auth.HTTPDigestAuth(self.user, self.pw)
+        return (self.user, self.pw)
+
+    def _req(self, method, rel, headers=None, data=None, stream=False, timeout=None):
+        s = self._session()
+        url = self._url(rel)
+        hdr = dict(headers or {})
+        for _ in range(3):
+            with self._vlock:
+                verify = self._verify
+                amode = self._amode
+            try:
+                r = s.request(method, url, headers=hdr, data=data, stream=stream,
+                              timeout=timeout or (REMOTE_CONNECT_TIMEOUT, REMOTE_READ_TIMEOUT),
+                              auth=self._auth(), verify=verify)
+            except Exception as e:
+                import requests
+                if isinstance(e, requests.exceptions.SSLError) and verify:
+                    with self._vlock:
+                        self._verify = False
+                    try:
+                        import urllib3
+                        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+                    except Exception:
+                        pass
+                    continue
+                raise RemoteError(_dav_net_err(e)) from e
+            if r.status_code == 401 and self.user and amode != 'digest':
+                wa = (r.headers.get('WWW-Authenticate') or '').lower()
+                if 'digest' in wa:
+                    r.close()
+                    with self._vlock:
+                        self._amode = 'digest'
+                    continue
+            return r
+        raise RemoteError('认证失败')
+
+    def _parse(self, root, rel, include_self=False):
+        req_path = unquote(urlparse(self._url(rel)).path or '/')
+        req_norm = req_path.rstrip('/')
+        out = []
+        for el in root.iter():
+            if _local_tag(el) != 'response':
+                continue
+            href = ''
+            prop = None
+            for ch in list(el):
+                n = _local_tag(ch)
+                if n == 'href':
+                    href = (ch.text or '').strip()
+                elif n == 'propstat':
+                    p = None
+                    ok = False
+                    for sub in list(ch):
+                        sn = _local_tag(sub)
+                        if sn == 'prop':
+                            p = sub
+                        elif sn == 'status' and ' 200 ' in f' {(sub.text or "").strip()} ':
+                            ok = True
+                    if p is not None and (ok or prop is None):
+                        prop = p
+            if not href or prop is None:
+                continue
+            hp = unquote(urlparse(href).path or '/')
+            hp_norm = hp.rstrip('/')
+            if hp_norm == req_norm:
+                if not include_self:
+                    continue
+                name = ''
+            else:
+                name = ''
+                if req_norm:
+                    if hp_norm.startswith(req_norm + '/'):
+                        name = hp_norm[len(req_norm) + 1:]
+                elif hp_norm.startswith('/'):
+                    name = hp_norm[1:]
+                if not name:
+                    name = hp_norm.rsplit('/', 1)[-1]
+                if not name or '/' in name or name in ('.', '..'):
+                    continue
+            is_dir = False
+            size = 0
+            mtime = 0.0
+            for sub in prop.iter():
+                sn = _local_tag(sub)
+                if sn == 'resourcetype':
+                    for x in sub.iter():
+                        if _local_tag(x) == 'collection':
+                            is_dir = True
+                elif sn == 'getcontentlength':
+                    try:
+                        size = int((sub.text or '0').strip() or 0)
+                    except Exception:
+                        size = 0
+                elif sn == 'getlastmodified':
+                    mtime = _http_date_ts(sub.text)
+            if include_self:
+                return {'name': '', 'is_dir': is_dir, 'size': size, 'mtime': mtime}
+            out.append({'name': name, 'is_dir': is_dir, 'size': size, 'mtime': mtime})
+        if include_self:
+            raise RemoteError('远程文件不存在')
+        return out
+
+    def listdir(self, rel=''):
+        try:
+            resp = self._req('PROPFIND', rel,
+                             headers={'Depth': '1', 'Content-Type': 'application/xml; charset=utf-8'},
+                             data=self._PROPFIND_BODY)
+        except RemoteError:
+            raise
+        try:
+            if resp.status_code not in (200, 207):
+                raise _dav_http_err(resp)
+            content = resp.content
+        finally:
+            resp.close()
+        try:
+            root = ET.fromstring(content)
+        except Exception as e:
+            raise RemoteError('WebDAV 返回的目录信息无法解析') from e
+        return self._parse(root, rel, include_self=False)
+
+    def stat(self, rel):
+        resp = self._req('PROPFIND', rel,
+                         headers={'Depth': '0', 'Content-Type': 'application/xml; charset=utf-8'},
+                         data=self._PROPFIND_BODY)
+        try:
+            if resp.status_code not in (200, 207):
+                raise _dav_http_err(resp)
+            content = resp.content
+        finally:
+            resp.close()
+        root = ET.fromstring(content)
+        return self._parse(root, rel, include_self=True)
+
+    def iter_range(self, rel, start=0, end=None):
+        headers = {}
+        if start is not None and end is not None:
+            headers['Range'] = f'bytes={start}-{end}'
+        elif start:
+            headers['Range'] = f'bytes={start}-'
+        resp = self._req('GET', rel, headers=headers, stream=True,
+                         timeout=(REMOTE_CONNECT_TIMEOUT, REMOTE_READ_TIMEOUT))
+        try:
+            code = resp.status_code
+            if code == 416:
+                raise RemoteError('请求的范围无效')
+            if code not in (200, 206):
+                raise _dav_http_err(resp)
+            skip = 0
+            if code == 200 and start:
+                skip = start          # 服务器忽略 Range：丢弃前面字节，保证内容正确
+            need = None if end is None else (end - (start or 0) + 1)
+            got = 0
+            for chunk in resp.iter_content(131072):
+                if not chunk:
+                    continue
+                if skip:
+                    if len(chunk) <= skip:
+                        skip -= len(chunk)
+                        continue
+                    chunk = chunk[skip:]
+                    skip = 0
+                if need is not None:
+                    if got >= need:
+                        break
+                    if got + len(chunk) > need:
+                        chunk = chunk[:need - got]
+                if chunk:
+                    yield chunk
+                    got += len(chunk)
+                if need is not None and got >= need:
+                    break
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+    def read_bytes(self, rel, limit=4 * 1024 * 1024):
+        resp = self._req('GET', rel, stream=True)
+        try:
+            if resp.status_code not in (200, 206):
+                raise _dav_http_err(resp)
+            buf = bytearray()
+            for chunk in resp.iter_content(65536):
+                if not chunk:
+                    continue
+                buf += chunk
+                if len(buf) >= limit:
+                    break
+            return bytes(buf[:limit])
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+    def write_bytes(self, rel, data):
+        resp = self._req('PUT', rel, data=data,
+                         headers={'Content-Type': 'application/octet-stream',
+                                  'Content-Length': str(len(data))})
+        try:
+            if resp.status_code not in (200, 201, 204, 207):
+                raise _dav_http_err(resp)
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+
+def _smb_host_lock(host, port):
+    k = f'{str(host).lower()}:{int(port or 445)}'
+    with _r_gust:
+        lk = _smb_locks.get(k)
+        if lk is None:
+            lk = threading.RLock()
+            _smb_locks[k] = lk
+        return lk
+
+
+def _smb_err(ex):
+    s = f'{type(ex).__name__}: {ex}'
+    low = s.lower()
+    if 'no module named' in low and ('smbclient' in low or 'smbprotocol' in low or 'spnego' in low):
+        return 'SMB 组件没装好（请升级到 4.8 镜像，或把 SMB 依赖放到 /app/vendor）'
+    if 'logon' in low or 'auth' in low or 'password' in low or 'access_denied' in low:
+        return 'SMB 登录失败（检查用户名、密码、域名）'
+    if 'guest' in low and ('signing' in low or 'encrypt' in low):
+        return 'SMB 不允许匿名 / Guest 访问（请填写用户名和密码）'
+    if 'bad_network_name' in low or 'network name' in low:
+        return 'SMB 共享不存在或无法访问（检查主机和共享名）'
+    if ('no such file' in low or 'no_such_file' in low or 'object_name_not_found' in low
+            or 'object_path_not_found' in low or '0xc000003a' in low or '0xc0000034' in low
+            or '0xc000000f' in low):
+        return 'SMB 共享或子目录不存在（检查共享名和子目录）'
+    if 'timed out' in low or 'timeout' in low or 'timedout' in low:
+        return 'SMB 操作超时（检查网络或 NAS 状态）'
+    if ('refused' in low or 'failed to connect' in low or 'winerror 10061' in low
+            or 'econnrefused' in low or 'getaddrinfo' in low or 'no route' in low
+            or 'connection' in low or 'socket' in low or 'disconnected' in low):
+        return '无法连接 SMB 服务（检查主机、端口和网络）'
+    return 'SMB 错误：' + str(ex)[:120]
+
+
+def _smb_fatal(ex):
+    """错误是否严重到需要丢弃 SMB 会话（连接断了 / 认证失败 / 超时）；路径不存在之类不用。"""
+    low = f'{type(ex).__name__}: {ex}'.lower()
+    for k in ('timed out', 'timeout', 'disconnected', 'connection', 'socket', 'broken pipe',
+              'logon', 'auth', 'password', 'access_denied', 'spnego', 'security package',
+              'no_credential', 'no credential', 'aborted', 'eof', 'signing', 'encrypt'):
+        if k in low:
+            return True
+    return False
+
+
+class _SmbFS:
+    def __init__(self, lib):
+        self.lib = lib
+        self.host = (lib.get('host') or '').strip().strip('\\/')
+        self.port = int(lib.get('port') or 445)
+        self.share = (lib.get('share') or '').strip().strip('\\/')
+        self.sub = _norm_rel(lib.get('subpath'))
+        user = (lib.get('user') or '').strip()
+        dom = (lib.get('domain') or '').strip()
+        if dom and user and '\\' not in user:
+            user = dom + '\\' + user
+        self.user = user
+        self.pw = lib.get('pass') or ''
+        self.key = f"{lib.get('id')}|{self.host}:{self.port}\\{self.share}|{self.sub}|{self.user}"
+        self.lock = _smb_host_lock(self.host, self.port)
+        self._ready = False
+        self.no_sign = False          # 匿名 / Guest 会话不支持签名，失败后自动降级
+
+    def _unc(self, rel=''):
+        parts = []
+        if self.sub:
+            parts += self.sub.split('/')
+        if rel:
+            parts += rel.split('/')
+        return '\\\\' + self.host + '\\' + self.share + (('\\' + '\\'.join(parts)) if parts else '')
+
+    def _kw(self):
+        """每次调 smbclient 都要带上会话参数，否则它会按默认 445 端口 / 要求签名另开连接。"""
+        return {'port': self.port, 'username': self.user or 'Guest', 'password': self.pw or '',
+                'connection_timeout': REMOTE_CONNECT_TIMEOUT, 'auth_protocol': 'negotiate',
+                'require_signing': not self.no_sign}
+
+    def _ensure_locked(self):
+        import smbclient
+        if self._ready:
+            return
+        try:
+            smbclient.register_session(self.host, username=self.user or 'Guest', password=self.pw or '',
+                                       port=self.port, connection_timeout=REMOTE_CONNECT_TIMEOUT,
+                                       auth_protocol='negotiate', require_signing=not self.no_sign)
+        except Exception as ex:
+            msg = f'{type(ex).__name__}: {ex}'.lower()
+            if self.no_sign or 'guest' not in msg or ('signing' not in msg and 'encrypt' not in msg):
+                raise
+            # 匿名 / Guest 会话没有会话密钥、不能签名：去掉签名要求再注册一次（NAS 开了访客共享时用）
+            try:
+                smbclient.delete_session(self.host, port=self.port, timeout=3)
+            except Exception:
+                pass
+            self.no_sign = True
+            try:
+                # Guest 会话没有签名密钥，连接共享时的协商校验也做不了，必须关掉
+                smbclient.ClientConfig().require_secure_negotiate = False
+            except Exception:
+                pass
+            smbclient.register_session(self.host, username=self.user or 'Guest', password=self.pw or '',
+                                       port=self.port, connection_timeout=REMOTE_CONNECT_TIMEOUT,
+                                       auth_protocol='negotiate', require_signing=False)
+        self._ready = True
+
+    def _reset_locked(self):
+        try:
+            import smbclient
+            smbclient.delete_session(self.host, port=self.port, timeout=3)
+        except Exception:
+            pass
+        self._ready = False
+
+    def _connect(self):
+        with self.lock:
+            try:
+                self._ensure_locked()
+            except Exception as ex:
+                if _smb_fatal(ex):
+                    self._reset_locked()
+                raise RemoteError(_smb_err(ex)) from ex
+
+    def listdir(self, rel=''):
+        import smbclient
+        path = self._unc(rel)
+        with self.lock:
+            self._connect()
+            try:
+                out = []
+                with smbclient.scandir(path, **self._kw()) as it:
+                    for e in it:
+                        info = e.smb_info
+                        attrs = int(info.file_attributes or 0)
+                        is_dir = bool(attrs & 0x10)
+                        if not is_dir and e.is_symlink():
+                            try:
+                                is_dir = e.is_dir()
+                            except Exception:
+                                pass
+                        out.append({'name': e.name, 'is_dir': is_dir,
+                                    'size': 0 if is_dir else int(info.end_of_file or 0),
+                                    'mtime': _dt_ts(info.last_write_time)})
+                return out
+            except Exception as ex:
+                if _smb_fatal(ex):
+                    self._reset_locked()
+                raise RemoteError(_smb_err(ex)) from ex
+
+    def stat(self, rel):
+        import smbclient
+        with self.lock:
+            self._connect()
+            try:
+                st = smbclient.stat(self._unc(rel), **self._kw())
+                import stat as _stat
+                return {'name': rel.rsplit('/', 1)[-1], 'is_dir': _stat.S_ISDIR(st.st_mode),
+                        'size': int(getattr(st, 'st_size', 0) or 0),
+                        'mtime': float(getattr(st, 'st_mtime', 0) or 0)}
+            except Exception as ex:
+                if _smb_fatal(ex):
+                    self._reset_locked()
+                raise RemoteError(_smb_err(ex)) from ex
+
+    def iter_range(self, rel, start=0, end=None):
+        import smbclient
+        path = self._unc(rel)
+        with self.lock:
+            self._connect()
+            try:
+                fh = smbclient.open_file(path, mode='rb', buffering=0, share_access='r', **self._kw())
+            except Exception as ex:
+                if _smb_fatal(ex):
+                    self._reset_locked()
+                raise RemoteError(_smb_err(ex)) from ex
+        try:
+            fh.seek(start or 0)
+            left = None if end is None else max(0, end - (start or 0) + 1)
+            while left is None or left > 0:
+                n = REMOTE_CHUNK if left is None else min(REMOTE_CHUNK, left)
+                with self.lock:
+                    try:
+                        data = fh.read(n)
+                    except Exception as ex:
+                        if _smb_fatal(ex):
+                            self._reset_locked()
+                        raise RemoteError(_smb_err(ex)) from ex
+                if not data:
+                    break
+                if left is not None:
+                    if len(data) > left:
+                        data = data[:left]
+                    left -= len(data)
+                yield data
+        finally:
+            try:
+                with self.lock:
+                    fh.close()
+            except Exception:
+                pass
+
+    def read_bytes(self, rel, limit=4 * 1024 * 1024):
+        import smbclient
+        with self.lock:
+            self._connect()
+            try:
+                with smbclient.open_file(self._unc(rel), mode='rb', share_access='r', **self._kw()) as fh:
+                    data = fh.read(limit)
+                return data if isinstance(data, bytes) else bytes(data)
+            except Exception as ex:
+                if _smb_fatal(ex):
+                    self._reset_locked()
+                raise RemoteError(_smb_err(ex)) from ex
+
+    def write_bytes(self, rel, data):
+        import smbclient
+        with self.lock:
+            self._connect()
+            path = self._unc(rel)
+            try:
+                # 先按「打开已有文件」写，写成功再截断；别一上来 wb 把原字幕清空，断网就没了
+                try:
+                    fh = smbclient.open_file(path, mode='r+b', **self._kw())
+                except Exception as ex:
+                    low = f'{type(ex).__name__}: {ex}'.lower()
+                    if 'not_found' in low or 'not found' in low or 'no such' in low:
+                        fh = smbclient.open_file(path, mode='wb', **self._kw())
+                    else:
+                        raise
+                with fh:
+                    fh.seek(0)
+                    fh.write(data)
+                    fh.truncate(len(data))
+                    fh.flush()
+            except Exception as ex:
+                if _smb_fatal(ex):
+                    self._reset_locked()
+                raise RemoteError(_smb_err(ex)) from ex
+
+
+def _remote_adapter(lib):
+    k = lib_kind(lib)
+    if k == 'webdav':
+        key = (lib.get('id'), k, (lib.get('url') or '').strip().rstrip('/'),
+               (lib.get('subpath') or '').strip('/'), (lib.get('user') or '').strip())
+    else:
+        key = (lib.get('id'), k, lib.get('host'), int(lib.get('port') or 445),
+               lib.get('share'), (lib.get('subpath') or '').strip('/'),
+               (lib.get('user') or '').strip(), (lib.get('domain') or '').strip())
+    with _r_gust:
+        a = _r_adapters.get(key)
+        if a is None:
+            a = _DavFS(lib) if k == 'webdav' else _SmbFS(lib)
+            _r_adapters[key] = a
+        return a
+
+
+def _remote_dir_stats(lib, rel, entries, depth=0):
+    """根据（缓存的）目录列表算视频数量与最新时间。未缓存的子目录只排后台，不阻塞。"""
+    videos = 0
+    latest = 0.0
+    subdirs = []
+    unknown = False
+    for e in entries or []:
+        name = e.get('name') or ''
+        if not name or name.startswith('.'):
+            continue
+        if e.get('is_dir'):
+            if depth < 2:
+                subdirs.append(name)
+            continue
+        if name.lower().endswith(core.VIDEO_EXT):
+            videos += 1
+            latest = max(latest, float(e.get('mtime') or 0))
+    if videos == 0 and subdirs:
+        for sub in subdirs[:30]:
+            srel = (rel + '/' + sub) if rel else sub
+            rec = _r_get_cache(lib, srel)
+            if rec is not None:
+                v, l = _remote_dir_stats(lib, srel, rec['entries'], depth + 1)
+                if v is None:
+                    unknown = True
+                else:
+                    videos += v
+                latest = max(latest, l)
+            else:
+                _r_schedule(lib, srel)
+                unknown = True
+    if videos == 0 and unknown:
+        return None, latest
+    return videos, latest
+
+
+def _remote_library_artists(lib):
+    entries, stale = r_entries(lib, '', wait=True)
+    dirs = []
+    for e in entries:
+        name = e.get('name') or ''
+        if not name or name.startswith('.') or name.startswith('@'):
+            continue
+        if e.get('is_dir'):
+            dirs.append(name)
+    dirs.sort(key=lambda s: s.lower())
+    out = []
+    pending = 0
+    for name in dirs:
+        rec = _r_get_cache(lib, name)
+        if rec is not None:
+            vids, latest = _remote_dir_stats(lib, name, rec['entries'])
+            if not _r_fresh(rec):
+                _r_schedule(lib, name)
+        else:
+            vids = None
+            latest = 0.0
+            pending += 1
+            _r_schedule(lib, name)
+        out.append({'name': name, 'videos': vids, 'latest': latest,
+                    'photo': '/api/photo?name=' + quote(name), 'cn': _cached_cn(name)})
+    return out, pending
+
+
+def _remote_artist_videos(lib, name):
+    rel = _norm_rel(name)
+    entries, stale = r_entries(lib, rel, wait=True)
+
+    def build(base_rel, ents):
+        names = {e.get('name') for e in ents if not e.get('is_dir')}
+        rows = []
+        for e in ents:
+            nm = e.get('name') or ''
+            if not nm or nm.startswith('.') or e.get('is_dir'):
+                continue
+            if not nm.lower().endswith(core.VIDEO_EXT):
+                continue
+            stem = nm[:-len(os.path.splitext(nm)[1])] if '.' in nm else nm
+            has_srt = (stem + '.zh.srt') in names or (stem + '.srt') in names
+            full_rel = (base_rel + '/' + nm) if base_rel else nm
+            vp = vpath(lib, full_rel)
+            artist, title = core.parse_media_name(nm)
+            job = JOB.by_file.get(vp) or {}
+            rows.append({'file': vp, 'name': nm, 'artist': artist, 'title': title,
+                         'srt': bool(has_srt), 'status': job.get('status') or '',
+                         'offset': job.get('offset'), 'off_conf': job.get('off_conf'),
+                         'src': job.get('src') or ''})
+        return rows
+
+    rows = build(rel, entries)
+    if not rows:
+        # 有些库是「歌手/专辑/视频」三层，往下一层找
+        subs = [e.get('name') for e in entries
+                if e.get('is_dir') and not (e.get('name') or '').startswith('.')][:12]
+        for sub in subs:
+            try:
+                srel = rel + '/' + sub
+                e2, _ = r_entries(lib, srel, wait=True)
+                rows += build(srel, e2)
+            except RemoteError:
+                pass
+    rows.sort(key=lambda r: (r.get('name') or '').lower())
+    return rows
+
+
+def _remote_sibling_srt(lib, rel):
+    parent, _, name = rel.rpartition('/')
+    stem = name[:-len(os.path.splitext(name)[1])] if '.' in name else name
+    rec = _r_get_cache(lib, parent)
+    if rec is None:
+        try:
+            rec = _r_fetch(lib, parent)
+        except RemoteError:
+            return ''
+    files = [e.get('name') for e in rec['entries'] if not e.get('is_dir')]
+    lowmap = {}
+    for nm in files:
+        if nm:
+            lowmap.setdefault(nm.lower(), nm)
+    for cand in (stem + '.zh.srt', stem + '.srt'):
+        hit = lowmap.get(cand.lower())
+        if hit:
+            return (parent + '/' + hit) if parent else hit
+    return ''
+
+
+def _remote_read_small(lib, rel, limit=4 * 1024 * 1024):
+    sem = _r_sem_for(lib)
+    if not sem.acquire(timeout=REMOTE_CONNECT_TIMEOUT + REMOTE_READ_TIMEOUT + 5):
+        raise RemoteError('远程挂载正忙，请稍后再试')
+    try:
+        return _remote_adapter(lib).read_bytes(rel, limit)
+    except RemoteError:
+        raise
+    except Exception as ex:
+        raise RemoteError(str(ex)[:140]) from ex
+    finally:
+        sem.release()
+
+
+def _remote_write_small(lib, rel, data):
+    sem = _r_sem_for(lib)
+    if not sem.acquire(timeout=REMOTE_CONNECT_TIMEOUT + REMOTE_READ_TIMEOUT + 5):
+        raise RemoteError('远程挂载正忙，请稍后再试')
+    try:
+        _remote_adapter(lib).write_bytes(rel, data)
+    except RemoteError:
+        raise
+    except Exception as ex:
+        raise RemoteError(str(ex)[:140]) from ex
+    finally:
+        sem.release()
+
+
+def _loopback_url(vp):
+    return f'http://127.0.0.1:{PORT}/api/video?file=' + quote(vp, safe='')
+
+
+def probe_media_remote(lib, rel, vp):
+    entry = r_peek_entry(lib, rel)
+    if not entry or entry.get('is_dir'):
+        raise RemoteError('视频不存在')
+    key = ('remote', vp, int(entry.get('size') or 0), int(entry.get('mtime') or 0))
+    with PROBE_LOCK:
+        hit = PROBE.get(key)
+    if hit:
+        return hit
+    exe = core.ffmpeg_exe()
+    info = _probe_media(exe, _loopback_url(vp)) if exe else {
+        'dur': 0.0, 'vcodec': '', 'acodec': '', 'pix': '', 'h': 0}
+    with PROBE_LOCK:
+        if len(PROBE) > 800:
+            PROBE.clear()
+        PROBE[key] = info
+    return info
+
+
+def _remote_thumb_job(lib, rel, vp, fp, key, ev):
+    tmp = fp + f'.tmp{threading.get_ident()}.jpg'
+    try:
+        exe = core.ffmpeg_exe()
+        if not exe:
+            return
+        os.makedirs(THUMB_DIR, exist_ok=True)
+        url = _loopback_url(vp)
+        for ts in (4.0, 1.0, 0.0):
+            try:
+                cmd = [exe, '-hide_banner', '-loglevel', 'error', '-nostdin',
+                       '-ss', f'{ts:.2f}', '-i', url, '-frames:v', '1',
+                       '-vf', "scale='min(480,iw)':-2", '-q:v', '5', '-y', tmp]
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=45, creationflags=getattr(core, 'NO_WINDOW', 0))
+            except Exception:
+                continue
+            if os.path.isfile(tmp) and os.path.getsize(tmp) > 300:
+                os.replace(tmp, fp)
+                return
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    except Exception:
+        pass
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        with _r_thumb_lock:
+            _r_thumb_pending.pop(key, None)
+        ev.set()
+
+
+def remote_video_thumb(vp):
+    lib, rel = parse_vpath(vp)
+    if not lib or not rel:
+        return None
+    entry = r_peek_entry(lib, rel)
+    if not entry or entry.get('is_dir') or not entry.get('name', '').lower().endswith(core.VIDEO_EXT):
+        return None
+    size = int(entry.get('size') or 0)
+    mtime = int(entry.get('mtime') or 0)
+    key = hashlib.sha1(f"remote|{lib.get('id')}|{_remote_endpoint(lib)}|{rel}|{size}|{mtime}".encode('utf-8')).hexdigest()[:24]
+    fp = os.path.join(THUMB_DIR, 'r_' + key + '.jpg')
+    try:
+        if os.path.isfile(fp) and os.path.getsize(fp) > 300:
+            with open(fp, 'rb') as f:
+                return f.read()
+    except OSError:
+        pass
+    with _r_thumb_lock:
+        ev = _r_thumb_pending.get(key)
+        is_new = ev is None
+        if is_new:
+            ev = threading.Event()
+            _r_thumb_pending[key] = ev
+    if is_new:
+        try:
+            _r_thumb_exec.submit(_remote_thumb_job, lib, rel, vp, fp, key, ev)
+        except Exception:
+            with _r_thumb_lock:
+                _r_thumb_pending.pop(key, None)
+            ev.set()
+    ev.wait(1.3)
+    try:
+        if os.path.isfile(fp) and os.path.getsize(fp) > 130:
+            with open(fp, 'rb') as f:
+                return f.read()
+    except OSError:
+        pass
+    return None
+
+
+def remote_test_config(body):
+    """测试远程连接（不入库、不占媒体库 id），返回 (ok, msg 或 data)。"""
+    k = (body.get('kind') or '').strip().lower()
+    if k not in REMOTE_KINDS:
+        return False, '不支持的挂载类型'
+    try:
+        lib = _build_remote_lib(body, lib_id='test0000')
+    except RemoteError as e:
+        return False, str(e)
+    try:
+        entries = _remote_adapter(lib).listdir('')
+    except RemoteError as e:
+        return False, str(e)
+    except Exception as e:
+        return False, f'连接失败：{type(e).__name__}: {str(e)[:120]}'
+    dirs = sorted([e['name'] for e in entries if e.get('is_dir') and not (e.get('name') or '').startswith('.')],
+                  key=lambda s: s.lower())
+    vids = sum(1 for e in entries if (not e.get('is_dir')) and (e.get('name') or '').lower().endswith(core.VIDEO_EXT))
+    return True, {'dirs': dirs[:40], 'dir_count': len(dirs), 'root_videos': vids,
+                  'total_entries': len(entries)}
+
+
+def _build_remote_lib(body, lib_id=None):
+    k = (body.get('kind') or '').strip().lower()
+    if k == 'webdav':
+        url = (body.get('url') or '').strip().rstrip('/')
+        if not url:
+            raise RemoteError('请填写 WebDAV 地址（例如 http://192.168.1.10:5005/dav）')
+        if re.match(r'^[a-z][a-z0-9+.-]*://', url, re.I):
+            if not re.match(r'^https?://', url, re.I):
+                raise RemoteError('WebDAV 地址要以 http:// 或 https:// 开头')
+        else:
+            url = 'http://' + url
+        pu = urlparse(url)
+        if not pu.hostname:
+            raise RemoteError('WebDAV 地址格式不对')
+        try:
+            sub = _norm_rel(body.get('subpath') or '')
+        except RemoteError:
+            raise RemoteError('子目录不合法')
+        lib = {'kind': 'webdav', 'url': url, 'subpath': sub,
+               'user': (body.get('user') or '').strip(), 'pass': body.get('pass') or ''}
+    else:
+        host = (body.get('host') or '').strip()
+        if not host:
+            raise RemoteError('请填写 SMB 主机地址（IP 或域名）')
+        if '\\' in host or '/' in host:
+            raise RemoteError('SMB 主机只填 IP 或域名，不要带路径')
+        share = (body.get('share') or '').strip().strip('\\/')
+        if not share:
+            raise RemoteError('请填写 SMB 共享名（例如 video）')
+        try:
+            port = int(body.get('port') or 445)
+        except (TypeError, ValueError):
+            raise RemoteError('端口必须是数字')
+        if not (1 <= port <= 65535):
+            raise RemoteError('端口超出范围')
+        try:
+            sub = _norm_rel(body.get('subpath') or '')
+        except RemoteError:
+            raise RemoteError('子目录不合法')
+        lib = {'kind': 'smb', 'host': host, 'port': port, 'share': share, 'subpath': sub,
+               'user': (body.get('user') or '').strip(), 'pass': body.get('pass') or '',
+               'domain': (body.get('domain') or '').strip()}
+    fp = f"{lib['kind']}|{_remote_endpoint(lib)}"
+    lib['id'] = lib_id or hashlib.md5(('remote|' + fp).encode('utf-8')).hexdigest()[:8]
+    return lib
+
+
+def _remote_public_lib(lib):
+    out = {k: v for k, v in lib.items() if k not in ('pass',)}
+    out['path'] = lib_display(lib)
+    out['remote'] = 'WebDAV' if lib_kind(lib) == 'webdav' else 'SMB'
+    return out
 
 
 def count_videos(folder):
@@ -589,8 +1810,7 @@ def latest_video_mtime(folder):
     return newest
 
 
-def library_artists(lib):
-    """媒体库根目录下的每个子目录 = 一位歌手/乐队（按名字排序）。"""
+def _local_library_artists(lib):
     out = []
     base = lib['path']
     try:
@@ -606,6 +1826,18 @@ def library_artists(lib):
         out.append({'name': name, 'videos': count_videos(full),
                     'photo': '/api/photo?name=' + quote(name), 'cn': _cached_cn(name)})
     return out
+
+
+def library_artists_ex(lib):
+    """返回 (歌手列表, 还在后台统计视频数的歌手个数)。远程库不阻塞等全扫完。"""
+    if is_remote_lib(lib):
+        return _remote_library_artists(lib)
+    return _local_library_artists(lib), 0
+
+
+def library_artists(lib):
+    """媒体库根目录下的每个子目录 = 一位歌手/乐队（按名字排序）。"""
+    return library_artists_ex(lib)[0]
 
 
 # ---- 歌手照片：按文件夹名搜网易云，命中后缓存到 photo_cache/ ----
@@ -1562,6 +2794,8 @@ _thumb_glock = threading.Lock()
 
 def video_thumb(path):
     """取视频一帧当封面（JPEG 字节），取不到返回 None。按路径+大小+时间缓存。"""
+    if is_remote_path(path):
+        return remote_video_thumb(path)
     try:
         st = os.stat(path)
     except OSError:
@@ -1706,7 +2940,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({'ok': True, 'path': p, 'total': len(files), 'files': rows})
 
         if path == '/api/srt':
-            f = safe_path((q.get('file') or [''])[0]) or ''
+            rawf = (q.get('file') or [''])[0]
+            if is_remote_path(rawf):
+                lib, rel = parse_vpath(rawf)
+                if not lib:
+                    return self._text('（还没有生成字幕）')
+                srel = _remote_sibling_srt(lib, rel) if rel else ''
+                if not srel:
+                    return self._text('（还没有生成字幕）')
+                try:
+                    data = _remote_read_small(lib, srel, 1024 * 1024)
+                except RemoteError as e:
+                    return self._text('读取字幕失败：' + str(e))
+                return self._text(data.decode('utf-8-sig', 'ignore')[:20000])
+            f = safe_path(rawf) or ''
             row = JOB.by_file.get(f)
             srt = (row or {}).get('srt') or ''
             if srt and os.path.exists(srt):
@@ -1715,9 +2962,28 @@ class Handler(BaseHTTPRequestHandler):
             return self._text('（还没有生成字幕）')
 
         if path == '/api/cues':
+            rawf = (q.get('file') or [''])[0]
+            if is_remote_path(rawf):
+                lib, rel = parse_vpath(rawf)
+                if not lib or not rel:
+                    return self._json({'cues': [], 'error': '视频不存在或挂载已移除'})
+                srel = _remote_sibling_srt(lib, rel)
+                if not srel:
+                    return self._json({'cues': [], 'error': '这个视频旁边还没有 .srt 字幕'})
+                try:
+                    data = _remote_read_small(lib, srel, 2 * 1024 * 1024)
+                except RemoteError as e:
+                    return self._json({'cues': [], 'error': '读取字幕失败：' + str(e)})
+                cues = srt_cues(data.decode('utf-8-sig', 'ignore'))
+                if not cues:
+                    return self._json({'cues': [], 'error': '字幕文件是空的或格式不对'})
+                svp = vpath(lib, srel)
+                off = LOCAL_OFF.get(svp, 0)
+                return self._json({'cues': cues, 'offset': off,
+                                   'src': '本地字幕', 'local': True, 'path': svp})
             # 必须过 safe_path：下面会用它拼出字幕路径并读文件，
             # 不校验就能读容器里任意 .srt / .zh.srt。
-            f = safe_path((q.get('file') or [''])[0]) or ''
+            f = safe_path(rawf) or ''
             row = JOB.by_file.get(f)
             srt = (row or {}).get('srt') or ''
             hit_row = bool(srt and os.path.exists(srt))
@@ -1758,7 +3024,28 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/libs':
             libs = []
             for it in load_libs():
+                if is_remote_lib(it):
+                    item = _remote_public_lib(it)
+                    rec = _r_get_cache(it, '')
+                    if rec is not None:
+                        names = sorted(
+                            [e['name'] for e in rec['entries']
+                             if e.get('is_dir') and not (e.get('name') or '').startswith('.')],
+                            key=lambda s: s.lower())
+                        item['artists'] = len(names)
+                        item['cover'] = names[0] if names else ''
+                        if not _r_fresh(rec):
+                            _r_schedule(it, '')
+                    else:
+                        item['artists'] = 0
+                        item['cover'] = ''
+                        item['pending'] = True
+                        _r_schedule(it, '')
+                    libs.append(item)
+                    continue
                 item = dict(it)
+                item.pop('pass', None)
+                item['kind'] = 'local'
                 try:
                     names = sorted(
                         (n for n in os.listdir(it['path'])
@@ -1777,35 +3064,53 @@ class Handler(BaseHTTPRequestHandler):
             lib = find_lib((q.get('id') or [''])[0])
             if not lib:
                 return self._json({'error': '媒体库不存在'}, 404)
-            p = safe_path(lib['path'])
-            if not p or not os.path.isdir(p):
-                return self._json({'error': '目录不存在或不在允许范围：' + lib['path']}, 400)
-            artists = library_artists(lib)
+            if is_remote_lib(lib):
+                try:
+                    artists, pending = _remote_library_artists(lib)
+                except RemoteError as e:
+                    return self._json({'error': '连接远程媒体库失败：' + str(e)}, 502)
+            else:
+                p = safe_path(lib['path'])
+                if not p or not os.path.isdir(p):
+                    return self._json({'error': '目录不存在或不在允许范围：' + lib['path']}, 400)
+                artists = library_artists(lib)
+                pending = 0
             prefetch_photos(lib.get('id') or lib.get('path'), [a['name'] for a in artists])
             kw = (q.get('q') or [''])[0].strip().lower()
             if kw:
-                artists = [a for a in artists if kw in a['name'].lower()]
-            return self._json({'ok': True, 'lib': lib, 'total': len(artists),
-                               'total_videos': sum(a['videos'] for a in artists),
+                artists = [a for a in artists if kw in ((a.get('name') or '') + ' ' + (a.get('cn') or '')).lower()]
+            total = len(artists)
+            total_videos = sum(a['videos'] for a in artists if isinstance(a.get('videos'), int))
+            lib_view = _remote_public_lib(lib) if is_remote_lib(lib) else dict(lib)
+            return self._json({'ok': True, 'lib': lib_view, 'total': total,
+                               'total_videos': total_videos, 'pending': pending,
                                'artists': artists})
 
         if path == '/api/library_hot':
             lib = find_lib((q.get('id') or [''])[0])
             if not lib:
                 return self._json({'error': '媒体库不存在'}, 404)
-            if not os.path.isdir(lib['path']):
-                return self._json({'error': '目录不存在或不在允许范围：' + lib['path']}, 400)
+            remote_lib = is_remote_lib(lib)
+            if remote_lib:
+                try:
+                    all_art, pending_hot = _remote_library_artists(lib)
+                except RemoteError as e:
+                    return self._json({'error': '连接远程媒体库失败：' + str(e)}, 502)
+            else:
+                if not os.path.isdir(lib['path']):
+                    return self._json({'error': '目录不存在或不在允许范围：' + lib['path']}, 400)
+                all_art = library_artists(lib)
+                pending_hot = 0
             try:
                 limit = max(4, min(int((q.get('limit') or ['12'])[0]), 30))
             except Exception:
                 limit = 12
-            all_art = library_artists(lib)
             skip = {'其他', '其它', '其他歌手', '其它歌手', '杂项', '未分类', '未知', 'unknown',
                     'other', 'others', 'misc', '合集'}
             pool = [a for a in all_art if (a.get('name') or '').strip().lower() not in skip]
             if not pool:
                 pool = list(all_art)
-            cands = [a for a in pool if (a.get('videos') or 0) > 0] or pool
+            cands = [a for a in pool if a.get('videos') is None or (a.get('videos') or 0) > 0] or pool
             lid = lib.get('id') or lib.get('path')
             warm_popularity(lid, [a['name'] for a in cands])
             now = time.time()
@@ -1837,7 +3142,10 @@ class Handler(BaseHTTPRequestHandler):
             latest_rows = []
             for a in cands:
                 it = dict(a)
-                it['latest'] = latest_video_mtime(os.path.join(lib['path'], a['name']))
+                if remote_lib:
+                    it['latest'] = a.get('latest') or 0
+                else:
+                    it['latest'] = latest_video_mtime(os.path.join(lib['path'], a['name']))
                 latest_rows.append(it)
             latest_rows.sort(key=lambda a: (-(a.get('latest') or 0), -(a.get('videos') or 0),
                                             a.get('name') or ''))
@@ -1845,7 +3153,7 @@ class Handler(BaseHTTPRequestHandler):
             prefetch_photos(lid, [a['name'] for a in hot] + [a['name'] for a in latest])
             return self._json({'ok': True, 'lib': {'id': lib.get('id'), 'name': lib.get('name')},
                                'artists': hot, 'latest': latest,
-                               'warming': need > 0,
+                               'warming': need > 0 or pending_hot > 0,
                                'ranked': sum(1 for a in rows if a.get('hot'))})
 
         if path == '/api/library_artist':
@@ -1855,6 +3163,13 @@ class Handler(BaseHTTPRequestHandler):
             name = (q.get('name') or [''])[0]
             if not name or os.path.basename(name) != name or name in ('.', '..'):
                 return self._json({'error': '名称不合法'}, 400)
+            if is_remote_lib(lib):
+                try:
+                    rows = _remote_artist_videos(lib, name)
+                except RemoteError as e:
+                    return self._json({'error': '读取远程文件夹失败：' + str(e)}, 502)
+                return self._json({'ok': True, 'id': lib.get('id'), 'name': name,
+                                   'folder': vpath(lib, name), 'videos': rows})
             folder = safe_path(os.path.join(lib['path'], name))
             if not folder or not os.path.isdir(folder):
                 return self._json({'error': '文件夹不存在'}, 404)
@@ -1909,7 +3224,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({'ok': True, 'items': search_artists(kw)})
 
         if path == '/api/thumb':
-            f = safe_path((q.get('file') or [''])[0]) or ''
+            rawf = (q.get('file') or [''])[0]
+            if is_remote_path(rawf):
+                data = video_thumb(rawf)
+                if not data:
+                    return self._json({'error': 'thumb pending'}, 404)
+                return self._text(data, ctype='image/jpeg',
+                                  extra={'Cache-Control': 'private, max-age=86400'})
+            f = safe_path(rawf) or ''
             if not f or not os.path.isfile(f) or not f.lower().endswith(core.VIDEO_EXT):
                 return self._json({'error': 'not found'}, 404)
             data = video_thumb(f)
@@ -1978,6 +3300,8 @@ class Handler(BaseHTTPRequestHandler):
             lib = find_lib((body.get('id') or '').strip())
             if not lib:
                 return self._json({'ok': False, 'error': '媒体库不存在'}, 404)
+            if is_remote_lib(lib):
+                return self._json({'ok': False, 'error': '网络挂载的媒体库暂不支持写入 Emby 资料（NFO / cover）'}, 400)
             return self._json(export_emby_meta(lib, (body.get('name') or '').strip()))
         return self._json({'error': 'not found'}, 404)
 
@@ -1985,12 +3309,55 @@ class Handler(BaseHTTPRequestHandler):
     def _libs_post(self, body):
         act = (body.get('action') or '').strip()
         libs = load_libs()
+        if act == 'test':
+            ok, res = remote_test_config(body)
+            if not ok:
+                return self._json({'ok': False, 'error': res}, 400)
+            return self._json({'ok': True, **res})
         if act == 'add':
+            kind = (body.get('kind') or 'local').strip().lower()
+            if kind in REMOTE_KINDS:
+                try:
+                    rlib = _build_remote_lib(body)
+                except RemoteError as e:
+                    return self._json({'ok': False, 'error': str(e)}, 400)
+                for x in libs:
+                    if is_remote_lib(x) and (x.get('id') == rlib['id'] or
+                                             (lib_kind(x) == lib_kind(rlib) and
+                                              _remote_endpoint(x) == _remote_endpoint(rlib))):
+                        return self._json({'ok': False, 'error': '这个远程目录已经是媒体库了'}, 400)
+                try:
+                    entries = _remote_adapter(rlib).listdir('')
+                except RemoteError as e:
+                    return self._json({'ok': False, 'error': '连接失败：' + str(e)}, 400)
+                except Exception as e:
+                    return self._json({'ok': False, 'error': '连接失败：' + str(e)[:140]}, 400)
+                _r_put_cache(rlib, '', {'ts': time.time(), 'entries': _r_norm_entries(entries)})
+                name = (body.get('name') or '').strip()
+                if not name:
+                    if rlib['kind'] == 'webdav':
+                        seg = (rlib.get('subpath') or '').split('/')[-1] or \
+                              (rlib.get('url') or '').rstrip('/').split('/')[-1] or \
+                              (urlparse(rlib.get('url') or '').hostname or 'WebDAV')
+                        name = unquote(seg)
+                    else:
+                        seg = (rlib.get('subpath') or '').split('/')[-1] or \
+                              (rlib.get('share') or '') or (rlib.get('host') or 'SMB')
+                        name = seg
+                lib_out = {'id': rlib['id'], 'name': name[:40], 'kind': rlib['kind']}
+                keys = ('url', 'subpath', 'user', 'pass') if rlib['kind'] == 'webdav' else \
+                       ('host', 'port', 'share', 'subpath', 'user', 'pass', 'domain')
+                for k in keys:
+                    lib_out[k] = rlib.get(k)
+                lib_out['added'] = int(time.time())
+                libs.append(lib_out)
+                save_libs(libs)
+                return self._json({'ok': True, 'lib': _remote_public_lib(lib_out)})
             raw = (body.get('path') or '').strip()
             p = safe_path(raw) if raw else None
             if not p or not os.path.isdir(p):
                 return self._json({'ok': False, 'error': '目录不存在或不在允许范围'}, 400)
-            if any(os.path.normpath(x['path']) == p for x in libs):
+            if any(not is_remote_lib(x) and os.path.normpath(x['path']) == p for x in libs):
                 return self._json({'ok': False, 'error': '这个目录已经是媒体库了'}, 400)
             name = (body.get('name') or '').strip()
             if not name:
@@ -2248,12 +3615,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def _offset(self, body):
         """按绝对偏移重设字幕时间轴（网页拖动校准用）。"""
-        f = safe_path((body.get('file') or '').strip())
-        row = JOB.by_file.get(f) if f else None
+        rawf = (body.get('file') or '').strip()
         try:
             target = float(body.get('offset'))
         except (TypeError, ValueError):
             return self._json({'error': 'offset 无效'}, 400)
+        if is_remote_path(rawf):
+            lib, rel = parse_vpath(rawf)
+            if not lib or not rel:
+                return self._json({'error': '远程视频不存在或挂载已移除'}, 400)
+            srel = _remote_sibling_srt(lib, rel)
+            if not srel:
+                return self._json({'error': '该视频旁边还没有 .srt 字幕'}, 400)
+            svp = vpath(lib, srel)
+            base = LOCAL_OFF.get(svp, 0.0)
+            delta = round(target - base, 2)
+            if abs(delta) >= 0.01:
+                try:
+                    data = _remote_read_small(lib, srel, 4 * 1024 * 1024)
+                    txt = data.decode('utf-8-sig', 'ignore')
+                    new = core.shift_srt_text(txt, delta)
+                    _remote_write_small(lib, srel, new.encode('utf-8-sig'))
+                except Exception as e:
+                    return self._json({'error': f'调整远程字幕失败：{e}'}, 500)
+            LOCAL_OFF[svp] = round(target, 2)
+            return self._json({'ok': True, 'offset': LOCAL_OFF[svp], 'delta': delta, 'local': True})
+        f = safe_path(rawf)
+        row = JOB.by_file.get(f) if f else None
         srt = (row or {}).get('srt')
         local = False
         if not srt or not os.path.exists(srt):
@@ -2376,7 +3764,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def _prepare(self, body):
         """只回报「怎么放」和时长，不生成任何文件。"""
-        f = safe_path((body.get('file') or '').strip())
+        rawf = (body.get('file') or '').strip()
+        if is_remote_path(rawf):
+            lib, rel = parse_vpath(rawf)
+            if not lib or not rel or not rel.lower().endswith(core.VIDEO_EXT):
+                return self._json({'error': '视频不存在或挂载已移除'}, 400)
+            entry = r_peek_entry(lib, rel)
+            if not entry or entry.get('is_dir'):
+                return self._json({'error': '视频不存在'}, 404)
+            want_enc = (body.get('mode') or '').lower() == 'encode'
+            if rel.lower().endswith(INLINE_EXT) and not want_enc:
+                return self._json({'ok': True, 'inline': True})
+            try:
+                info = probe_media_remote(lib, rel, rawf)
+            except RemoteError as e:
+                return self._json({'error': '读取远程视频信息失败：' + str(e)}, 502)
+            mode = 'encode' if want_enc else _pick_mode(info)
+            return self._json({'ok': True, 'inline': False, 'mode': mode,
+                               'dur': round(info['dur'] or 0, 2),
+                               'vcodec': info['vcodec'], 'acodec': info['acodec']})
+        f = safe_path(rawf)
         if not f or not os.path.isfile(f) or not f.lower().endswith(core.VIDEO_EXT):
             return self._json({'error': '视频不存在或不在挂载目录里'}, 400)
         want_enc = (body.get('mode') or '').lower() == 'encode'
@@ -2390,9 +3797,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def _preview_stream(self, q):
         """把 AVI/MKV/TS 边解封装/转码边推给浏览器；不落地任何文件。"""
-        f = safe_path((q.get('file') or [''])[0])
-        if not f or not os.path.isfile(f) or not f.lower().endswith(core.VIDEO_EXT):
-            return self._json({'error': '视频不存在'}, 404)
+        rawf = (q.get('file') or [''])[0]
+        remote_stream = is_remote_path(rawf)
+        input_src = None
+        if remote_stream:
+            lib, rel = parse_vpath(rawf)
+            if not lib or not rel or not rel.lower().endswith(core.VIDEO_EXT):
+                return self._json({'error': '视频不存在'}, 404)
+            entry = r_peek_entry(lib, rel)
+            if not entry or entry.get('is_dir'):
+                return self._json({'error': '视频不存在'}, 404)
+            input_src = _loopback_url(rawf)
+        else:
+            f = safe_path(rawf)
+            if not f or not os.path.isfile(f) or not f.lower().endswith(core.VIDEO_EXT):
+                return self._json({'error': '视频不存在'}, 404)
+            input_src = f
         exe = core.ffmpeg_exe()
         if not exe:
             return self._json({'error': '容器里没有 ffmpeg（imageio-ffmpeg 没装）'}, 500)
@@ -2401,13 +3821,19 @@ class Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError):
             start = 0.0
         want = (q.get('mode') or [''])[0].lower()
-        info = probe_media(f)
+        if remote_stream:
+            try:
+                info = probe_media_remote(lib, rel, rawf)
+            except RemoteError as e:
+                return self._json({'error': '读取远程视频信息失败：' + str(e)}, 502)
+        else:
+            info = probe_media(f)
         mode = 'encode' if want == 'encode' else _pick_mode(info)
         if not STREAM_SEM.acquire(blocking=False):
             return self._json({'error': '同时在预览的视频太多了，关掉一个再试'}, 429)
         p = None
         try:
-            p = subprocess.Popen(stream_cmd(exe, f, info, mode, start),
+            p = subprocess.Popen(stream_cmd(exe, input_src, info, mode, start, input_seek=remote_stream),
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                  creationflags=getattr(core, 'NO_WINDOW', 0))
             self.send_response(200)
@@ -2436,11 +3862,100 @@ class Handler(BaseHTTPRequestHandler):
             STREAM_SEM.release()
 
     def _video(self, q):
-        """MP4/MOV/WebM 直读（带 Range，能拖进度条）。"""
-        f = safe_path((q.get('file') or [''])[0])
+        """MP4/MOV/WebM 直读（带 Range，能拖进度条）。远程文件按 Range 代理转发。"""
+        rawf = (q.get('file') or [''])[0]
+        if is_remote_path(rawf):
+            return self._video_remote(rawf)
+        f = safe_path(rawf)
         if not f or not os.path.isfile(f) or not f.lower().endswith(core.VIDEO_EXT):
             return self._json({'error': '视频不存在'}, 404)
         return self._send_media(f, mimetypes.guess_type(f)[0] or 'application/octet-stream')
+
+    def _video_remote(self, vp):
+        lib, rel = parse_vpath(vp)
+        if not lib or not rel or not rel.lower().endswith(core.VIDEO_EXT):
+            return self._json({'error': '视频不存在'}, 404)
+        if self.command not in ('GET', 'HEAD'):
+            return self._json({'error': 'method not allowed'}, 405)
+        entry = r_peek_entry(lib, rel)
+        if not entry or entry.get('is_dir'):
+            return self._json({'error': '视频不存在'}, 404)
+        size = int(entry.get('size') or 0)
+        mtime = int(entry.get('mtime') or 0)
+        if size <= 0:
+            try:
+                st = _remote_adapter(lib).stat(rel)
+                size = int(st.get('size') or 0)
+                mtime = mtime or int(st.get('mtime') or 0)
+            except Exception:
+                pass
+        if size <= 0:
+            return self._json({'error': '远程文件为空或读不到大小'}, 502)
+        etag = '"r-%x-%x"' % (mtime, size)
+        inm = self.headers.get('If-None-Match')
+        if inm and etag in inm:
+            self.send_response(304)
+            self.send_header('ETag', etag)
+            self.send_header('Cache-Control', 'private, max-age=7200')
+            self.end_headers()
+            return
+        start, end, code = 0, size - 1, 200
+        m = re.match(r'bytes=(\d*)-(\d*)', self.headers.get('Range') or '')
+        if m:
+            a, b = m.group(1), m.group(2)
+            if a:
+                start = int(a)
+                end = int(b) if b else size - 1
+            elif b:
+                start = max(0, size - int(b))
+            end = min(end, size - 1)
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header('Content-Range', 'bytes */%d' % size)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+            code = 206
+        ctype = mimetypes.guess_type(rel)[0] or 'application/octet-stream'
+        gen = None
+        first = b''
+        if self.command == 'GET':
+            gen = _remote_adapter(lib).iter_range(rel, start, end)
+            try:
+                first = next(gen)
+            except StopIteration:
+                first = b''
+            except RemoteError as e:
+                return self._json({'error': str(e)}, 502)
+            except Exception as e:
+                return self._json({'error': '读取远程视频失败：' + str(e)[:120]}, 502)
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('ETag', etag)
+        if mtime:
+            self.send_header('Last-Modified', self.date_time_string(mtime))
+        self.send_header('Cache-Control', 'private, max-age=7200')
+        self.send_header('Content-Length', str(end - start + 1))
+        if code == 206:
+            self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, size))
+        self.end_headers()
+        if not gen:
+            return
+        try:
+            if first:
+                self.wfile.write(first)
+            for chunk in gen:
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+        except Exception:
+            self.close_connection = True
+        finally:
+            try:
+                gen.close()
+            except Exception:
+                pass
 
     def _send_media(self, f, ctype):
         """直读原片。带 ETag/Last-Modified，让浏览器自己缓存已下载的片段。"""
