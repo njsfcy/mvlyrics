@@ -55,7 +55,7 @@ _spec = importlib.util.spec_from_loader('mvs_core', _loader)
 core = importlib.util.module_from_spec(_spec)
 _loader.exec_module(core)
 
-VERSION = '4.9'
+VERSION = '4.10'
 
 # ---------------- 配置（网页端可改） ----------------
 CFG_PATH = os.environ.get('MVS_CONFIG') or os.path.join(HERE, 'settings.json')
@@ -2750,6 +2750,78 @@ def artist_profile(name, refresh=False):
                 'photo': bool(rec.get('file')) and not rec.get('miss')}
 
 
+# ---- 歌手文件夹资料：cover.jpg + artist.nfo（不再写单曲 nfo） ----
+
+def _artist_nfo_text(name, info):
+    """生成歌手文件夹里的 artist.nfo（Emby / Kodi 可读的艺人介绍）。"""
+    info = info or {}
+    bio = (info.get('bio') or '').strip()
+    cn = (info.get('cn') or '').strip()
+    real = (info.get('artist') or '').strip()
+    alias = cn or (real if real and real != name else '')
+    lines = ['<?xml version="1.0" encoding="utf-8" standalone="yes"?>', '<artist>',
+             f'  <name>{html.escape(name)}</name>']
+    if alias:
+        lines.append(f'  <alias>{html.escape(alias)}</alias>')
+    if bio:
+        lines.append(f'  <biography>{html.escape(bio)}</biography>')
+    lines.append('  <thumb>cover.jpg</thumb>')
+    lines.append('</artist>')
+    return '\n'.join(lines) + '\n'
+
+
+def _write_file_if_changed(path, data):
+    try:
+        if os.path.isfile(path):
+            with open(path, 'rb') as f:
+                if f.read() == data:
+                    return False
+        tmp = path + '.tmp'
+        try:
+            with open(tmp, 'wb') as f:
+                f.write(data)
+            os.replace(tmp, path)
+        except Exception:
+            with open(path, 'wb') as f:
+                f.write(data)
+        return True
+    except Exception:
+        return False
+
+
+def _sync_artist_meta(name, info=None):
+    """把歌手的照片和介绍写到库中对应的歌手文件夹：cover.jpg + artist.nfo。
+    只写本地库的歌手目录（同名目录存在于多个库时都会同步）；不写任何单曲 nfo。"""
+    name = (name or '').strip()
+    if not name or name in ('.', '..') or os.path.basename(name) != name:
+        return 0
+    rec = _photo_index().get(name) or {}
+    if info is None:
+        info = {'bio': rec.get('bio') or '', 'bio_source': rec.get('bio_source') or '',
+                'artist': rec.get('artist') or '', 'cn': _artist_cn(name)}
+    photo = _rec_photo_bytes(rec)
+    xml = _artist_nfo_text(name, info).encode('utf-8')
+    n = 0
+    try:
+        libs = load_libs()
+    except Exception:
+        libs = []
+    for lib in libs:
+        if is_remote_lib(lib):
+            continue
+        base = lib.get('path') or ''
+        if not base:
+            continue
+        folder = os.path.join(base, name)
+        if not os.path.isdir(folder):
+            continue
+        if photo and _write_file_if_changed(os.path.join(folder, 'cover.jpg'), photo):
+            n += 1
+        if _write_file_if_changed(os.path.join(folder, 'artist.nfo'), xml):
+            n += 1
+    return n
+
+
 # ---- 手动匹配歌手：搜索候选 + 绑定并写入缓存 ----
 
 QQ_SMARTBOX = 'https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg'
@@ -2905,6 +2977,11 @@ def bind_artist(name, source, ident):
         rec.setdefault('bio_source', '')
         idx[name] = rec
         _photo_save_index()
+    try:
+        _sync_artist_meta(name, {'bio': rec.get('bio') or '', 'bio_source': rec.get('bio_source') or '',
+                                 'artist': rec.get('artist') or '', 'cn': _artist_cn(name)})
+    except Exception:
+        pass
     return {'ok': True, 'name': name, 'source': source, 'artist': rec.get('artist') or '',
             'bio': rec.get('bio') or '', 'bio_source': rec.get('bio_source') or '',
             'cn': _artist_cn(name), 'photo': bool(rec.get('file'))}
@@ -3111,7 +3188,7 @@ def photo_placeholder(name):
     return svg.encode('utf-8')
 
 
-# ---- Emby 音乐视频资料：每位歌手目录写 cover.jpg，每个视频旁写同名 .nfo ----
+# ---- 歌手文件夹资料：每位歌手目录写 cover.jpg + artist.nfo（不写单曲 nfo） ----
 
 def export_emby_meta(lib, artist_name=''):
     base = (lib or {}).get('path') or ''
@@ -3124,7 +3201,6 @@ def export_emby_meta(lib, artist_name=''):
         if not os.path.isdir(folder):
             return {'ok': False, 'error': '歌手文件夹不存在'}
         folders = [(artist_name, folder)]
-        fetch_photo = True
     else:
         folders = []
         try:
@@ -3136,45 +3212,28 @@ def export_emby_meta(lib, artist_name=''):
                     folders.append((n, p))
         except OSError as e:
             return {'ok': False, 'error': str(e)}
-        fetch_photo = False
-    stats = {'ok': True, 'artists': 0, 'covers': 0, 'covers_skipped': 0, 'nfos': 0, 'nfo_failed': 0}
+    stats = {'ok': True, 'artists': 0, 'covers': 0, 'covers_skipped': 0, 'nfos': 0}
     for aname, folder in folders:
         stats['artists'] += 1
-        cover_bp = b''
-        if fetch_photo:
-            try:
-                cover_bp = artist_photo(aname) or b''
-            except Exception:
-                cover_bp = b''
-        if not cover_bp:
-            cover_bp = _rec_photo_bytes(_photo_index().get(aname)) or b''
-        if cover_bp:
+        rec = _photo_index().get(aname) or {}
+        photo = _rec_photo_bytes(rec)
+        if photo:
             try:
                 with open(os.path.join(folder, 'cover.jpg'), 'wb') as f:
-                    f.write(cover_bp)
+                    f.write(photo)
                 stats['covers'] += 1
             except Exception:
                 stats['covers_skipped'] += 1
         else:
             stats['covers_skipped'] += 1
         try:
-            vids = core.collect_videos(folder, True)
+            info = {'bio': rec.get('bio') or '', 'bio_source': rec.get('bio_source') or '',
+                    'artist': rec.get('artist') or '', 'cn': _artist_cn(aname)}
+            xml = _artist_nfo_text(aname, info).encode('utf-8')
+            _write_file_if_changed(os.path.join(folder, 'artist.nfo'), xml)
+            stats['nfos'] += 1
         except Exception:
-            vids = []
-        for v in vids:
-            try:
-                _, title = core.parse_media_name(v)
-                title = (title or os.path.splitext(os.path.basename(v))[0]).strip()
-                txt = ('<?xml version="1.0" encoding="utf-8"?>\n'
-                       '<musicvideo>\n'
-                       f'  <title>{html.escape(title)}</title>\n'
-                       f'  <artist>{html.escape(aname)}</artist>\n'
-                       '</musicvideo>\n')
-                with open(os.path.splitext(v)[0] + '.nfo', 'w', encoding='utf-8', newline='\n') as f:
-                    f.write(txt)
-                stats['nfos'] += 1
-            except Exception:
-                stats['nfo_failed'] += 1
+            pass
     return stats
 
 
@@ -3636,7 +3695,17 @@ class Handler(BaseHTTPRequestHandler):
             name = (q.get('name') or [''])[0].strip()
             if not name:
                 return self._json({'error': '缺少 name'}, 400)
-            info = artist_profile(name, bool(q.get('refresh')))
+            want_refresh = bool(q.get('refresh'))
+            if want_refresh:
+                try:
+                    artist_photo(name, True)       # 强制重新抓一次头像
+                except Exception:
+                    pass
+            info = artist_profile(name, want_refresh)
+            try:
+                _sync_artist_meta(name, info)      # 歌手文件夹：cover.jpg + artist.nfo
+            except Exception:
+                pass
             return self._json({'ok': True, 'name': name, **info})
 
         if path == '/api/artist_search':

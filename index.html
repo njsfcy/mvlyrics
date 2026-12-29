@@ -1161,7 +1161,6 @@
           <div class="lsec">
             <h2 id="libTitle">媒体库</h2>
             <span class="lmeta" id="libStat"></span>
-            <button class="lbtn lexp" id="libExport" title="给这个库每位歌手写 cover.jpg，每个视频写同名 .nfo">导出 Emby 资料</button>
             <span class="lpath" id="libHint"></span>
           </div>
           <div class="agrid" id="agrid"></div>
@@ -1173,7 +1172,8 @@
             <div class="fg"></div>
             <button class="lbtn back" id="libBack">← 全部歌手</button>
             <div class="ahero-tools">
-              <button class="lbtn exp" id="mvExport" title="写 cover.jpg 和视频同名 .nfo，供 Emby 音乐视频库读取">写入 Emby 资料</button>
+              <button class="lbtn exp" id="mvSubDownload" title="按「歌词字幕」页当前设置，给这位歌手的 MV 下载字幕">下载字幕</button>
+              <button class="lbtn exp" id="mvRefreshInfo" title="重新抓取这位歌手的照片和简介，写入歌手文件夹 cover.jpg 和 artist.nfo">检索资料</button>
               <span class="acount" id="mvMeta"></span>
             </div>
             <div class="in">
@@ -3117,8 +3117,12 @@ async function openArtist(a){
   $('mvCn').textContent = '';
   $('mvCn').hidden = true;
   $('mvMeta').textContent = '正在读取…';
-  $('mvExport').disabled = false;
-  $('mvExport').textContent = '写入 Emby 资料';
+  $('mvSubDownload').disabled = false;
+  $('mvSubDownload').textContent = '下载字幕';
+  $('mvRefreshInfo').disabled = false;
+  $('mvRefreshInfo').textContent = '检索资料';
+  a.dir = '';
+  a.total = 0;
   $('mvBioWrap').hidden = true;
   $('mvBio').textContent = '';
   $('mvBio').classList.remove('open', 'fold');
@@ -3146,6 +3150,8 @@ async function openArtist(a){
     return;
   }
   const vids = r.videos || [];
+  a.total = vids.length;
+  a.dir = vids.length ? String(vids[0].file || '').replace(/[\\/][^\\/]*$/, '') : '';
   $('mvMeta').textContent = `${vids.length} 个 MV`;
   if (!vids.length){
     $('mvList').innerHTML = '<div class="mmsg">这个文件夹里没有视频文件</div>';
@@ -3204,11 +3210,7 @@ async function openArtist(a){
   $('mvList').appendChild(frag);
 }
 
-async function loadArtistBio(name){
-  let r;
-  try { r = await (await fetch('/api/artist_info?name=' + encodeURIComponent(name))).json(); }
-  catch(e){ return; }
-  if (!LIB.artist || LIB.artist.name !== name) return;
+function applyArtistBio(name, r){
   const cn = (r.cn || '').trim();
   if (cn && cn !== name){
     $('mvCn').textContent = cn;
@@ -3230,6 +3232,14 @@ async function loadArtistBio(name){
   el.dataset.userOpen = '';
   el.classList.remove('open');
   fitBio();
+}
+
+async function loadArtistBio(name){
+  let r;
+  try { r = await (await fetch('/api/artist_info?name=' + encodeURIComponent(name))).json(); }
+  catch(e){ return; }
+  if (!LIB.artist || LIB.artist.name !== name) return;
+  applyArtistBio(name, r);
 }
 
 /* 简介能完整显示就自动展开；只有真被裁掉时才折叠并显示「展开全部」 */
@@ -3340,30 +3350,88 @@ $('manQ').addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDe
 $('manClose').onclick = () => $('mMan').classList.remove('show');
 $('mMan').addEventListener('click', e => { if (e.target === $('mMan')) $('mMan').classList.remove('show'); });
 
-/* 写入 Emby 资料：cover.jpg + 视频同名 .nfo */
-async function embyExport(name){
-  const lib = LIB.libs.find(l => l.id === LIB.cur);
-  if (!lib){ alert('请先进入一个媒体库'); return; }
-  const who = name ? `歌手「${name}」` : `「${lib.name}」全部歌手`;
-  if (!confirm(`将给 ${who} 写入 Emby 可读取的资料：\n\n` +
-               `· 每个视频旁的同名 .nfo（<musicvideo>：歌名 + 歌手）\n` +
-               `· 歌手文件夹里的 cover.jpg（歌手照片）\n\n` +
-               `已存在的同名文件会被覆盖，继续？`)) return;
-  const btn = name ? $('mvExport') : $('libExport');
-  const old = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = '写入中…';
+/* 给当前歌手文件夹下载字幕：沿用「歌词字幕」页当前的下载设置 */
+async function artistDownloadSubs(){
+  const a = LIB.artist;
+  if (!a) return;
+  if (a.dir === undefined) return;
+  if (!a.dir){ alert('这个文件夹里没有视频文件'); return; }
+  const n = a.total || 0;
+  const off = parseFloat($('offset').value || '0');
+  if (!confirm(`给「${a.name}」的 ${n} 个 MV 下载字幕？\n\n` +
+               `使用「歌词字幕」页当前的设置：\n` +
+               `· 字幕内容模式：${$('mode').selectedOptions[0] ? $('mode').selectedOptions[0].textContent : $('mode').value}\n` +
+               `· 偏移 ${off}s，按片头偏移${$('auto_offset').checked ? '开' : '关'}，多线程${$('mt').checked ? '开' : '关'}\n` +
+               `· 已有字幕：${$('overwrite').checked ? '覆盖' : '跳过'}\n\n` +
+               `下载过程可在「歌词字幕」页查看。`)) return;
+  const btn = $('mvSubDownload');
+  btn.disabled = true; btn.textContent = '启动中…';
+  const body = {
+    folder: $('folder').value && $('folder').value.trim() === a.dir ? $('folder').value.trim() : a.dir,
+    only: '',
+    mode: $('mode').value,
+    offset: off,
+    use_duration: $('use_duration').checked,
+    source_head: $('source_head').checked,
+    skip_existing: $('skip_existing').checked,
+    overwrite: $('overwrite').checked,
+    lang_suffix: false,
+    auto_offset: $('auto_offset').checked,
+    mt: $('mt').checked,
+    dry: false,
+    source: $('source').value
+  };
+  let res;
+  try { res = await post('/api/start', body); }
+  catch(e){ btn.disabled = false; btn.textContent = '下载字幕'; alert('启动失败：' + e); return; }
+  if (res.error){ btn.disabled = false; btn.textContent = '下载字幕'; alert('启动失败：' + res.error); return; }
+  const total = res.total || n;
+  btn.textContent = `下载中 0/${total}`;
+  const who = a.name;
+  const poll = async () => {
+    if (!LIB.artist || LIB.artist.name !== who || !btn.isConnected) return;
+    let st;
+    try { st = await (await fetch('/api/state')).json(); }
+    catch(e){ setTimeout(poll, 2000); return; }
+    if (st.running){
+      btn.textContent = `下载中 ${st.done || 0}/${st.total || total}`;
+      setTimeout(poll, 1500);
+      return;
+    }
+    btn.disabled = false; btn.textContent = '下载字幕';
+    const c = st.counts || {};
+    alert(`「${who}」字幕下载完成：\n成功 ${c.ok || 0} · 需复核 ${c.maybe || 0} · 跳过 ${c.skip || 0} · 失败 ${c.fail || 0}`);
+    if (LIB.artist && LIB.artist.name === who) openArtist(LIB.artist);
+  };
+  setTimeout(poll, 1200);
+}
+
+/* 重新检索歌手资料：抓最新照片/简介并写到歌手文件夹 cover.jpg + artist.nfo */
+async function artistRefreshInfo(){
+  const a = LIB.artist;
+  if (!a) return;
+  const btn = $('mvRefreshInfo');
+  if (btn.disabled) return;
+  btn.disabled = true; btn.textContent = '检索中…';
+  let r = null;
   try {
-    const r = await post('/api/emby_export', {id: lib.id, name: name || ''});
-    if (!r.ok){ alert(r.error || '写入失败'); return; }
-    let msg = `已写入 ${r.artists} 位歌手：\n· ${r.nfos} 个 .nfo` +
-      (r.nfo_failed ? `（${r.nfo_failed} 个写入失败）` : '') +
-      `\n· ${r.covers} 张 cover.jpg`;
-    if (r.covers_skipped)
-      msg += `\n· ${r.covers_skipped} 位歌手还没有照片，已跳过封面（可稍后刷新重试，或进歌手页单独写入）`;
-    alert(msg);
-  } catch(e){ alert('写入失败：' + e); }
-  finally { btn.disabled = false; btn.textContent = old; }
+    r = await (await fetch('/api/artist_info?name=' + encodeURIComponent(a.name) + '&refresh=1')).json();
+  } catch(e){ r = null; }
+  if (!LIB.artist || LIB.artist.name !== a.name) return;
+  btn.disabled = false;
+  if (!r || r.error){ btn.textContent = '检索资料'; alert('检索失败：' + (r && r.error ? r.error : '网络错误')); return; }
+  if (!((r.bio || '').trim() || r.photo)){
+    btn.textContent = '检索资料';
+    alert(`没有检索到「${a.name}」的资料，可以点下面的「手动搜索歌手资料」试试`);
+    return;
+  }
+  const purl = photoUrl(a.name) + '&_=' + Date.now();
+  $('mvPhoto').src = purl;
+  $('mvHeroBg').style.backgroundImage = `url("${purl}")`;
+  $('artistBgImg').style.backgroundImage = `url("${purl}")`;
+  applyArtistBio(a.name, r);
+  btn.textContent = '已更新';
+  setTimeout(() => { if (btn.isConnected && !btn.disabled) btn.textContent = '检索资料'; }, 1600);
 }
 
 /* 媒体库事件绑定 */
@@ -3371,8 +3439,8 @@ $('btnLib').onclick = () => { LIB.home = true; switchView('lib'); };
 $('libExit').onclick = () => switchView('lyrics');
 $('libAdd').onclick = () => openLibModal();
 $('libBack').onclick = backToWall;
-$('libExport').onclick = () => embyExport('');
-$('mvExport').onclick = () => { if (LIB.artist) embyExport(LIB.artist.name); };
+$('mvSubDownload').onclick = () => artistDownloadSubs();
+$('mvRefreshInfo').onclick = () => artistRefreshInfo();
 $('libRefresh').onclick = () => { LIB.loaded = false; loadLibs(); };
 /* 窗口变宽/变窄时，最新和热门两列每列展示的张数跟着变 */
 let _hotRsz = 0;
