@@ -28,7 +28,7 @@ import importlib.util
 import xml.etree.ElementTree as ET
 from importlib.machinery import SourceFileLoader
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs, unquote, quote
+from urllib.parse import urlparse, urlunparse, parse_qs, unquote, quote
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -547,7 +547,39 @@ def save_libs(libs):
     tmp = LIB_PATH + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump({'libs': libs}, f, ensure_ascii=False, indent=2)
+    try:
+        if os.name != 'nt':
+            os.chmod(tmp, 0o600)          # 里面存着远程账号密码，只给属主读写
+    except Exception:
+        pass
     os.replace(tmp, LIB_PATH)
+
+
+# 下发到网页前统一清洗：密码字段一律丢掉；文本里出现已保存的密码就替换成 ***
+_SECRET_KEYS = ('pass', 'password', 'passwd', 'pwd')
+_urlmask_re = re.compile(r'(://[^:/@\s]*):([^@/\s]*)@')
+
+
+def _mask_url_auth(u):
+    """把 URL 里可能带的 user:pass@ 遮成 user:***@，避免回显给网页。"""
+    if not isinstance(u, str) or '://' not in u:
+        return u
+    return _urlmask_re.sub(r'\1:***@', u)
+
+
+def _scrub_obj(o, secrets=()):
+    if isinstance(o, dict):
+        return {k: _scrub_obj(v, secrets) for k, v in o.items()
+                if not (str(k).lower() in _SECRET_KEYS and v)}
+    if isinstance(o, (list, tuple)):
+        return [_scrub_obj(x, secrets) for x in o]
+    if isinstance(o, str):
+        s2 = _mask_url_auth(o)          # 任何 URL 里的 user:pass@ 一律遮掉
+        for sec in (secrets or ()):
+            if sec and len(sec) >= 4 and sec in s2:
+                s2 = s2.replace(sec, '***')
+        return s2
+    return o
 
 
 def lib_id(path):
@@ -1934,12 +1966,21 @@ def _build_remote_lib(body, lib_id=None):
         pu = urlparse(url)
         if not pu.hostname:
             raise RemoteError('WebDAV 地址格式不对')
+        user = (body.get('user') or '').strip()
+        pwd = body.get('pass') or ''
+        if pu.username is not None or pu.password is not None:
+            # 地址里写成 http://user:pass@host/dav 的：拆出来当账号密码，保存和显示的地址都不带凭据
+            if not user:
+                user = unquote(pu.username or '')
+            if not pwd:
+                pwd = unquote(pu.password or '')
+            netloc = pu.hostname + (f':{pu.port}' if pu.port else '')
+            url = urlunparse((pu.scheme, netloc, pu.path or '', '', pu.query or '', '')).rstrip('/')
         try:
             sub = _norm_rel(body.get('subpath') or '')
         except RemoteError:
             raise RemoteError('子目录不合法')
-        lib = {'kind': 'webdav', 'url': url, 'subpath': sub,
-               'user': (body.get('user') or '').strip(), 'pass': body.get('pass') or ''}
+        lib = {'kind': 'webdav', 'url': url, 'subpath': sub, 'user': user, 'pass': pwd}
     else:
         host = (body.get('host') or '').strip()
         if not host:
@@ -1968,7 +2009,7 @@ def _build_remote_lib(body, lib_id=None):
 
 
 def _remote_public_lib(lib):
-    out = {k: v for k, v in lib.items() if k not in ('pass',)}
+    out = {k: v for k, v in lib.items() if str(k).lower() not in _SECRET_KEYS}
     out['path'] = lib_display(lib)
     out['remote'] = 'WebDAV' if lib_kind(lib) == 'webdav' else 'SMB'
     return out
@@ -3219,6 +3260,12 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- 输出helpers ---
     def _json(self, obj, code=200):
+        try:
+            secs = tuple({x.get('pass') for x in load_libs()
+                          if is_remote_lib(x) and x.get('pass')})
+            obj = _scrub_obj(obj, secs)
+        except Exception:
+            pass
         body = json.dumps(obj, ensure_ascii=False).encode('utf-8')
         self.send_response(code)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -3259,12 +3306,12 @@ class Handler(BaseHTTPRequestHandler):
             st = JOB.snapshot()
             st['root'] = ROOT
             st['version'] = VERSION
-            st['proxy'] = core.PROXY
+            st['proxy'] = _mask_url_auth(core.PROXY)
             st['yt'] = core.ytdlp_info()
             return self._json(st)
 
         if path == '/api/config':
-            return self._json({'ok': True, 'proxy': core.PROXY,
+            return self._json({'ok': True, 'proxy': _mask_url_auth(core.PROXY),
                                'proxy_env': bool(os.environ.get('MVS_PROXY'))})
 
         if path == '/api/events':
@@ -3764,7 +3811,8 @@ class Handler(BaseHTTPRequestHandler):
                 if x.get('id') == lid:
                     x['name'] = name
                     save_libs(libs)
-                    return self._json({'ok': True, 'lib': x})
+                    pub = _remote_public_lib(x) if is_remote_lib(x) else dict(x)
+                    return self._json({'ok': True, 'lib': pub})
             return self._json({'ok': False, 'error': '媒体库不存在'}, 404)
         return self._json({'ok': False, 'error': '未知操作'}, 400)
 
@@ -3905,8 +3953,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             save_cfg(CFG)
         except Exception as e:
-            return self._json({'ok': False, 'error': f'保存失败：{e}', 'proxy': val}, 500)
-        return self._json({'ok': True, 'proxy': val})
+            return self._json({'ok': False, 'error': f'保存失败：{e}', 'proxy': _mask_url_auth(val)}, 500)
+        return self._json({'ok': True, 'proxy': _mask_url_auth(val)})
 
     def _proxy_test(self, body):
         raw = (body.get('proxy') or '').strip().rstrip('/')
@@ -3921,7 +3969,7 @@ class Handler(BaseHTTPRequestHandler):
                 u = u.strip()
                 if u:
                     urls.append((re.sub(r'^https?://', '', u).split('/')[0][:24], u))
-        return self._json({'ok': True, 'proxy': raw, 'result': probe(px, urls)})
+        return self._json({'ok': True, 'proxy': _mask_url_auth(raw), 'result': probe(px, urls)})
 
     def _yt_probe(self, body):
         """诊断：列出某视频的字幕轨（人工/自动/自动翻译）。"""
@@ -3944,7 +3992,7 @@ class Handler(BaseHTTPRequestHandler):
         """诊断：跑一次 yt-dlp，把版本/能否搜到/真实报错直接回给网页。"""
         kw = (body.get('keyword') or 'test').strip() or 'test'
         info = core.ytdlp_info(refresh=True)
-        out = {'ok': True, 'yt': info, 'proxy': core.PROXY,
+        out = {'ok': True, 'yt': info, 'proxy': _mask_url_auth(core.PROXY),
                'keyword': kw, 'results': 0, 'err': '', 'secs': 0}
         if not info.get('ready'):
             out.update(ok=False, err=info.get('err') or 'yt-dlp 不可用')
@@ -3952,7 +4000,7 @@ class Handler(BaseHTTPRequestHandler):
         # 允许临时指定出口试连通性（socks5:// 也支持）：只传给这个实例，不动全局设置
         px = body.get('proxy')
         if px is not None:
-            out['proxy'] = (px or '').strip().rstrip('/')
+            out['proxy'] = _mask_url_auth((px or '').strip().rstrip('/'))
         t = time.time()
         try:
             rows = core.YouTubeSubs(proxy=px).search(kw, 3)

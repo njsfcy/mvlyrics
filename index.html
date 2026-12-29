@@ -1205,12 +1205,13 @@
     <div class="body">
       <div class="seg lbkind" id="bKind">
         <button type="button" data-bkind="local" class="on">本地目录</button>
-        <button type="button" data-bkind="remote">WebDAV / SMB</button>
+        <button type="button" data-bkind="webdav">WebDAV</button>
+        <button type="button" data-bkind="smb">SMB</button>
       </div>
       <div class="dirlist" id="bList"></div>
     </div>
     <div class="foot">
-      <button id="bMount" hidden>＋ 挂载 WebDAV / SMB…</button>
+      <button id="bMount" hidden>＋ 挂载 WebDAV…</button>
       <button id="bUp">上一层</button>
       <button id="bUse" class="primary">用这个目录</button>
       <button id="bClose">关闭</button>
@@ -1444,7 +1445,8 @@ const ICON = {ok:'✔', maybe:'?', skip:'—', fail:'✘', run:'⋯', idle:'·'}
 const TAG  = {ok:'ok', maybe:'maybe', skip:'skip', fail:'fail', run:'run', idle:'idle'};
 let seq = 0, es = null, curTotal = 0, curDone = 0, curFolder = '';
 let browsePath = '';
-let browseMode = 'local';       // local | remote（选择文件夹弹窗当前页签）
+let browseMode = 'local';       // local | webdav | smb（选择文件夹弹窗当前页签）
+let browseKind = 'webdav';      // 远程页签类型：webdav | smb
 let browseParent = '';
 const ROW = new Map();          // file -> 最新结果行
 const ORDER = [];               // 文件出现顺序（表格重建用）
@@ -1873,18 +1875,24 @@ async function loadFolder(){
   } catch(e){ logLine('列出视频失败：' + e, 'err'); }
 }
 
-/* ---- 目录浏览（本地目录 + 已挂载的 WebDAV / SMB，与媒体库共用同一份挂载） ---- */
+/* ---- 目录浏览（本地目录 / WebDAV / SMB 三个页签；远程挂载与媒体库共用同一份） ---- */
 function browseTab(kind){
   browseMode = kind;
+  if (kind === 'webdav' || kind === 'smb') browseKind = kind;
   document.querySelectorAll('#bKind button').forEach(b => b.classList.toggle('on', b.dataset.bkind === kind));
-  $('bMount').hidden = kind !== 'remote';
+  $('bMount').hidden = kind === 'local';
+  $('bMount').textContent = kind === 'smb' ? '＋ 挂载 SMB…' : '＋ 挂载 WebDAV…';
   $('bUse').style.display = '';
   $('bUp').style.display = '';
 }
 
 async function openBrowse(path){
   path = (path || '').trim();
-  if (isRemFile(path) || path === 'remote:'){ return openRemoteBrowse(path); }
+  if (isRemFile(path)){
+    browseKind = /^smb:/i.test(path) ? 'smb' : 'webdav';
+    return openRemoteBrowse(path, browseKind);
+  }
+  if (path === 'remote:') return openRemoteBrowse('remote:', browseKind);
   browseTab('local');
   let r;
   try { r = await (await fetch('/api/browse?path=' + encodeURIComponent(path))).json(); }
@@ -1912,61 +1920,70 @@ async function openBrowse(path){
   $('mBrowse').classList.add('show');
 }
 
-async function openRemoteBrowse(path){
+async function openRemoteBrowse(path, kind){
   path = path || 'remote:';
-  browseTab('remote');
+  if (kind === 'webdav' || kind === 'smb') browseKind = kind;
+  else if (isRemFile(path)) browseKind = /^smb:/i.test(path) ? 'smb' : 'webdav';
   $('mBrowse').classList.add('show');
   let r;
   try { r = await (await fetch('/api/browse?path=' + encodeURIComponent(path))).json(); }
   catch(e){
-    browsePath = ''; $('bPath').textContent = '远程文件夹';
+    browseTab(browseKind);
+    browsePath = ''; $('bPath').textContent = browseKind === 'webdav' ? 'WebDAV' : 'SMB';
     $('bUse').style.display = 'none'; $('bUp').style.display = 'none';
     $('bList').innerHTML = `<div class="hline">读取远程目录失败：${esc(String(e))}</div>`;
     return;
   }
   const box = $('bList'); box.innerHTML = '';
   if (path === 'remote:' || r.remote_root){
+    browseTab(browseKind);
     browsePath = ''; browseParent = '';
-    $('bPath').textContent = '已挂载的远程文件夹';
+    const isDav = browseKind === 'webdav';
+    $('bPath').textContent = isDav ? '已挂载的 WebDAV 文件夹' : '已挂载的 SMB 共享文件夹';
     $('bUse').style.display = 'none';
     $('bUp').style.display = 'none';
     if (r.error){ box.innerHTML = `<div class="hline">${esc(r.error)}</div>`; return; }
-    const items = r.items || [];
+    const items = (r.items || []).filter(it => it.kind === browseKind);
     if (!items.length){
-      box.innerHTML = '<div class="hline">还没有挂载远程文件夹。<br>点左下角「＋ 挂载 WebDAV / SMB…」填地址和账号；<br>在这里或媒体库任意一处添加，两边都能直接用。</div>';
+      box.innerHTML = isDav
+        ? '<div class="hline">还没有挂载 WebDAV 文件夹。<br>点左下角「＋ 挂载 WebDAV…」填地址和账号；<br>在这里或媒体库任意一处添加，两边都能直接用。</div>'
+        : '<div class="hline">还没有挂载 SMB 共享文件夹。<br>点左下角「＋ 挂载 SMB…」填主机、共享名和账号；<br>在这里或媒体库任意一处添加，两边都能直接用。</div>';
       return;
     }
     items.forEach(it => {
       const a = document.createElement('a');
       a.href = 'javascript:void(0)';
-      a.innerHTML = `<span class="brem">☁ <span class="rname">${esc(it.name)}</span>` +
-        `<span class="lctag" style="margin:0">${it.kind === 'webdav' ? 'WebDAV' : 'SMB'}</span></span>` +
+      a.innerHTML = `<span class="brem">☁ <span class="rname">${esc(it.name)}</span></span>` +
         `<span class="n">进入 ›</span>`;
-      a.onclick = () => openRemoteBrowse(it.path);
+      a.onclick = () => openRemoteBrowse(it.path, browseKind);
       box.appendChild(a);
     });
     return;
   }
   if (r.error){
-    browsePath = ''; $('bPath').textContent = '远程文件夹';
+    browseTab(browseKind);
+    browsePath = ''; $('bPath').textContent = browseKind === 'webdav' ? 'WebDAV' : 'SMB';
     $('bUse').style.display = 'none'; $('bUp').style.display = 'none';
     box.innerHTML = `<div class="hline">${esc(r.error)}</div>`;
     const back = document.createElement('a');
     back.href = 'javascript:void(0)';
     back.innerHTML = '↩ <span>返回已挂载的远程文件夹</span>';
-    back.onclick = () => openRemoteBrowse('remote:');
+    back.onclick = () => openRemoteBrowse('remote:', browseKind);
     box.appendChild(back);
     return;
   }
+  // 进入远程目录后，页签跟随这个库的实际类型（WebDAV 或 SMB）
+  browseKind = r.kind === 'smb' ? 'smb' : 'webdav';
+  browseTab(browseKind);
   browsePath = r.path || '';
   browseParent = r.parent || '';
-  const tag = r.kind === 'webdav' ? 'WebDAV' : 'SMB';
+  const tag = browseKind === 'webdav' ? 'WebDAV' : 'SMB';
   $('bPath').textContent = `☁ ${tag} · ${r.lib_name || ''} / ${r.rel || ''}`;
   if (browseParent && browseParent !== browsePath){
     const up = document.createElement('a');
     up.href = 'javascript:void(0)';
     up.innerHTML = '↩ <span>.. 上一层</span>';
-    up.onclick = () => openRemoteBrowse(browseParent);
+    up.onclick = () => openRemoteBrowse(browseParent, browseKind);
     box.appendChild(up);
   }
   const items = r.items || [];
@@ -1984,7 +2001,7 @@ async function openRemoteBrowse(path){
     const a = document.createElement('a');
     a.href = 'javascript:void(0)';
     a.innerHTML = `📁 <span>${esc(it.name)}</span><span class="n">›</span>`;
-    a.onclick = () => openRemoteBrowse(it.path);
+    a.onclick = () => openRemoteBrowse(it.path, browseKind);
     box.appendChild(a);
   });
   if (dirs.length && vids){
@@ -1998,9 +2015,9 @@ async function openRemoteBrowse(path){
 document.querySelector('#bKind').addEventListener('click', ev => {
   const b = ev.target.closest('button[data-bkind]');
   if (!b) return;
-  // 点「WebDAV / SMB」总是回到已挂载列表（在远程子目录里也能一键回顶层）；点「本地目录」回本地根
-  if (b.dataset.bkind === 'remote') openRemoteBrowse('remote:');
-  else openBrowse('');
+  const k = b.dataset.bkind;
+  if (k === 'local') openBrowse('');
+  else openRemoteBrowse('remote:', k);       // WebDAV / SMB 各自只列对应类型的挂载
 });
 
 /* ---- 重新下载（单个 / 批量） ---- */
@@ -3417,11 +3434,17 @@ function lbKindSet(kind){
     : (kind === 'local' ? '设为媒体库' : '连接并设为媒体库');
 }
 
-function openLibModal(fromBrowse){
+function clearLibSecrets(){
+  $('lbDavPass').value = '';
+  $('lbSmbPass').value = '';
+}
+
+function openLibModal(fromBrowse, kind){
   LB.from = fromBrowse === 'browse' ? 'browse' : '';
   $('lbPath').value = '';
+  clearLibSecrets();
   $('mLib').classList.add('show');
-  if (LB.from === 'browse') lbKindSet('webdav');
+  if (LB.from === 'browse') lbKindSet(kind === 'smb' ? 'smb' : 'webdav');
   else { lbKindSet('local'); lbGo(''); }
 }
 
@@ -3562,8 +3585,9 @@ $('lbTest').onclick = async () => {
 
 function closeLibModal(){
   LB.test++;
+  clearLibSecrets();
   $('mLib').classList.remove('show');
-  if (LB.from === 'browse'){ LB.from = ''; openRemoteBrowse('remote:'); }
+  if (LB.from === 'browse'){ LB.from = ''; openRemoteBrowse('remote:', browseKind); }
 }
 $('lbCancel').onclick = closeLibModal;
 $('mLib').addEventListener('click', e => { if (e.target === $('mLib')) closeLibModal(); });
@@ -3589,6 +3613,7 @@ $('lbSave').onclick = async () => {
     const r = await post('/api/libs', body);
     if (!r.ok){ $('lbMsg').textContent = r.error || '保存失败'; return; }
     $('mLib').classList.remove('show');
+    clearLibSecrets();
     const nid = (r.lib && r.lib.id) || '';
     LIB.loaded = false;
     await loadLibs();
@@ -3597,8 +3622,9 @@ $('lbSave').onclick = async () => {
       LB.from = '';
       if (remote && nid){
         const kind = (r.lib && r.lib.kind) || LB.kind;
-        openRemoteBrowse((kind === 'webdav' ? 'dav' : 'smb') + '://' + nid + '/');
-      } else openRemoteBrowse('remote:');
+        const k = kind === 'smb' ? 'smb' : 'webdav';
+        openRemoteBrowse((k === 'webdav' ? 'dav' : 'smb') + '://' + nid + '/', k);
+      } else openRemoteBrowse('remote:', browseKind);
       return;
     }
     if (remote && nid && LIB.libs.some(l => l.id === nid)){
@@ -3882,8 +3908,8 @@ $('btnExport').onclick = () => location.href = '/api/export';
 $('btnBrowse').onclick = () => openBrowse($('folder').value.trim() || '');
 $('bClose').onclick = () => $('mBrowse').classList.remove('show');
 $('bUp').onclick = () => {
-  if (browseMode === 'remote'){ openRemoteBrowse(browseParent || 'remote:'); return; }
-  if (browseParent) openBrowse(browseParent);
+  if (browseMode === 'local'){ if (browseParent) openBrowse(browseParent); return; }
+  openRemoteBrowse(browseParent || 'remote:', browseKind);
 };
 $('bUse').onclick = () => {
   if (!browsePath) return;
@@ -3893,7 +3919,7 @@ $('bUse').onclick = () => {
 };
 $('bMount').onclick = () => {
   $('mBrowse').classList.remove('show');
-  openLibModal('browse');
+  openLibModal('browse', browseKind);
 };
 $('folder').addEventListener('keydown', e => { if (e.key === 'Enter') loadFolder(); });
 $('folder').addEventListener('change', () => {
