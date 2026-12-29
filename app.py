@@ -56,6 +56,7 @@ core = importlib.util.module_from_spec(_spec)
 _loader.exec_module(core)
 
 VERSION = '4.10'
+DESKTOP = bool(os.environ.get('MVS_DESKTOP'))    # 桌面版：只绑本机；按真实编码决定是否走本机 ffmpeg
 
 # ---------------- 配置（网页端可改） ----------------
 CFG_PATH = os.environ.get('MVS_CONFIG') or os.path.join(HERE, 'settings.json')
@@ -221,6 +222,18 @@ VC_COPY = {'h264', 'vp9', 'av1'}
 AC_COPY = {'aac', 'mp3'}
 
 
+def _inline_ok(info):
+    """浏览器（Edge / WebView）能直接解码的组合：H.264 8bit 4:2:0 + AAC/MP3 音轨。"""
+    v = (info.get('vcodec') or '').lower()
+    pix = info.get('pix') or ''
+    ac = (info.get('acodec') or '').lower()
+    if v != 'h264':
+        return False
+    if any(k in pix for k in ('422', '444', '10', '12')):
+        return False
+    return (not ac) or ac in AC_COPY
+
+
 def _pick_mode(info, tag=''):
     """copy = 只换外壳（解封装）；encode = 必须重新编码。"""
     if tag == 'enc':
@@ -228,8 +241,8 @@ def _pick_mode(info, tag=''):
     v = info.get('vcodec') or ''
     pix = info.get('pix') or ''
     if v in ('hevc', 'h265'):
-        # 装了 HEVC 扩展的 Edge / 支持硬解的机器能直接播
-        return 'copy'
+        # 装了 HEVC 扩展的 Edge / 支持硬解的机器能直接播；桌面版不赌解码器，统一本机转码
+        return 'encode' if DESKTOP else 'copy'
     if v in VC_COPY:
         if v == 'h264' and any(k in pix for k in ('422', '444', '10', '12')):
             return 'encode'          # 10bit / 4:2:2 这类浏览器解不了
@@ -298,9 +311,16 @@ def stream_cmd(exe, path, info, mode, start=0.0, input_seek=False):
             cmd += ['-tag:v', 'hvc1']
     else:
         h = info['h'] or 0
-        preset = 'ultrafast' if h >= 1440 else 'veryfast'
-        w = 960 if h > 800 else 1280
-        cmd += ['-c:v', 'libx264', '-preset', preset, '-crf', '24',
+        if DESKTOP:
+            # 桌面版本机转码：保留 1080p，画质比网页版更高（本机 CPU 余量更大）
+            preset = 'ultrafast' if h >= 1600 else 'veryfast'
+            w = 1920 if h > 800 else 1280
+            crf = '23' if preset == 'ultrafast' else '22'
+        else:
+            preset = 'ultrafast' if h >= 1440 else 'veryfast'
+            w = 960 if h > 800 else 1280
+            crf = '24'
+        cmd += ['-c:v', 'libx264', '-preset', preset, '-crf', crf,
                 '-vf', f"scale='min({w},iw)':-2",
                 '-c:a', 'aac', '-b:a', '160k', '-ac', '2']
     cmd += ['-movflags', 'frag_keyframe+empty_moov+default_base_moof',
@@ -3367,6 +3387,7 @@ class Handler(BaseHTTPRequestHandler):
             st['version'] = VERSION
             st['proxy'] = _mask_url_auth(core.PROXY)
             st['yt'] = core.ytdlp_info()
+            st['desktop'] = DESKTOP
             return self._json(st)
 
         if path == '/api/config':
@@ -3749,6 +3770,20 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 _ident = body.get('id') or body.get('mid')
             return self._json(bind_artist(body.get('name'), _src, _ident))
+        if u.path == '/api/desktop/open':
+            if not DESKTOP:
+                return self._json({'error': '此接口仅在桌面版可用'}, 404)
+            f = safe_path((body.get('file') or '').strip())
+            if not f or not os.path.isfile(f) or not f.lower().endswith(core.VIDEO_EXT):
+                return self._json({'error': '视频不存在（只有本地文件可以用本机播放器打开）'}, 400)
+            try:
+                if os.name == 'nt':
+                    os.startfile(f)          # 系统默认播放器
+                else:
+                    subprocess.Popen(['xdg-open', f])
+                return self._json({'ok': True})
+            except Exception as e:
+                return self._json({'error': f'打开本机播放器失败：{e}'}, 500)
         if u.path == '/api/start':
             return self._start(body)
         if u.path == '/api/config':
@@ -4363,12 +4398,15 @@ class Handler(BaseHTTPRequestHandler):
             if not entry or entry.get('is_dir'):
                 return self._json({'error': '视频不存在'}, 404)
             want_enc = (body.get('mode') or '').lower() == 'encode'
-            if rel.lower().endswith(INLINE_EXT) and not want_enc:
+            is_inline_ext = rel.lower().endswith(INLINE_EXT) and not want_enc
+            if is_inline_ext and not DESKTOP:
                 return self._json({'ok': True, 'inline': True})
             try:
                 info = probe_media_remote(lib, rel, rawf)
             except RemoteError as e:
                 return self._json({'error': '读取远程视频信息失败：' + str(e)}, 502)
+            if is_inline_ext and _inline_ok(info):
+                return self._json({'ok': True, 'inline': True})
             mode = 'encode' if want_enc else _pick_mode(info)
             return self._json({'ok': True, 'inline': False, 'mode': mode,
                                'dur': round(info['dur'] or 0, 2),
@@ -4377,9 +4415,12 @@ class Handler(BaseHTTPRequestHandler):
         if not f or not os.path.isfile(f) or not f.lower().endswith(core.VIDEO_EXT):
             return self._json({'error': '视频不存在或不在挂载目录里'}, 400)
         want_enc = (body.get('mode') or '').lower() == 'encode'
-        if f.lower().endswith(INLINE_EXT) and not want_enc:
+        is_inline_ext = f.lower().endswith(INLINE_EXT) and not want_enc
+        if is_inline_ext and not DESKTOP:
             return self._json({'ok': True, 'inline': True})
         info = probe_media(f)
+        if is_inline_ext and _inline_ok(info):
+            return self._json({'ok': True, 'inline': True})
         mode = 'encode' if want_enc else _pick_mode(info)
         return self._json({'ok': True, 'inline': False, 'mode': mode,
                            'dur': round(info['dur'] or 0, 2),

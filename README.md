@@ -35,6 +35,17 @@
 
 ## 快速开始
 
+### Windows 桌面版（双击即用）
+
+不想用 Docker 的话，可以直接运行 `MvLyrics.exe`：窗口是系统自带 Edge 的应用模式，后端是同一套 `app.py` + `index.html`，功能与网页版一致。
+
+- 数据在 `%APPDATA%\MvLyrics`（`settings.json` / `libraries.json` / `photo_cache`），和容器版互不影响
+- 第一次用：点「媒体库 → ＋ 新建」浏览到你的 MV 文件夹即可（目录浏览在 `C://` 会把 `D://`、`E://` 等其它盘符列在最上面）
+- **播放不受浏览器解码器限制**：播放 MV 时由本机 ffmpeg 按视频的真实编码判断——H.264 8bit 直接播放，HEVC / 10bit / H.264 10bit / AV1 等自动用本机 ffmpeg 解封装或转码成通用格式（保留 1080p，画质比网页版转码更高），MKV / AVI / TS / DTS 等封装和音轨同样能播
+- 播放器右上角多一个「本机播放」按钮：用系统默认播放器打开原文件（原片画质，不经过转码）
+- 桌面版内嵌服务只监听 `127.0.0.1` 的随机端口，不对局域网开放
+- 自己构建：`pip install pyinstaller` 后在项目目录执行 `pyinstaller mvlyrics-desktop.spec --noconfirm`，产物在 `dist\MvLyrics.exe`（数据文件：`desktop.py`、`mvlyrics-desktop.spec`、`assets/mvlyrics.ico`）
+
 ### docker run
 
 ```bash
@@ -153,6 +164,7 @@ services:
 - 程序不再写入单曲 `.nfo`：歌手资料只写回歌手文件夹的 `cover.jpg` 和 `artist.nfo`（`<artist>`：`name` / `alias` 中文名 / `biography` 简介 / `thumb`）
 - 移除「写入 Emby 资料」「导出 Emby 资料」按钮；`/api/artist_info` 返回资料时自动同步歌手文件夹的封面与介绍
 - 原有单曲 `.nfo` 已从「歌手Solo」「乐团组合」两个库清理（歌手目录与图片保留）
+- 新增 Windows 桌面版 `MvLyrics.exe`（`desktop.py` + `mvlyrics-desktop.spec`）：同一套网页版前后端装进系统 Edge 应用窗口，双击即用、只监听 127.0.0.1；桌面模式下播放按视频真实编码交给本机 ffmpeg（HEVC / 10bit / MKV / AVI / TS 自动转码，保留 1080p），播放器加「本机播放」可用系统默认播放器打开原文件
 
 **4.9**
 - 歌词字幕「选择文件夹」新增「WebDAV」「SMB」两个独立页签（连同「本地目录」共三个）：分别只列对应类型的挂载，可直接进入已挂载的远程文件夹，也能点「＋ 挂载 WebDAV… / ＋ 挂载 SMB…」现场挂载；和媒体库共用同一份挂载，任一处添加两边都能用
