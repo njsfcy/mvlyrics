@@ -1708,8 +1708,14 @@ class Options:
         self.mt = mt          # 没有官方中文译文时用机翻兜底（SRT 头会标注）
 
 
+# Web 版挂载 WebDAV / SMB 时由 app.py 注入的文件适配器（exists/size/write/analyze_audio）；
+# 桌面版和本地路径下保持 None，行为完全不变。
+REMOTE_FS = None
+
+
 def process_one(path, ne, opt, dry=False, report=None):
     rp = report or (lambda *a, **k: None)
+    rf = REMOTE_FS
     base = os.path.splitext(path)[0]
     srt_path = base + ('.zh.srt' if opt.lang_suffix else '.srt')
     res = {'file': path, 'srt': srt_path, 'artist': '', 'title': '', 'song': '',
@@ -1717,13 +1723,24 @@ def process_one(path, ne, opt, dry=False, report=None):
            'has_trans': False, 'song_dur': 0, 'video_dur': 0, 'src': '',
            'lang': '', 'mt': False}
 
-    if os.path.exists(srt_path) and opt.skip_existing and not opt.overwrite:
+    def _exists(p):
+        return rf.exists(p) if rf is not None else os.path.exists(p)
+
+    def _size(p):
+        if rf is not None:
+            n = rf.size(p)
+            if n is None:
+                raise OSError('读不到文件大小')
+            return int(n)
+        return os.path.getsize(p)
+
+    if _exists(srt_path) and opt.skip_existing and not opt.overwrite:
         res.update(status='skip', msg='已有字幕')
         rp('完成', '已有字幕，跳过')
         return res
 
     try:
-        if os.path.getsize(path) < 1 << 20:          # 空文件/残片直接判失败
+        if _size(path) < 1 << 20:          # 空文件/残片直接判失败
             res.update(status='fail', msg='视频文件为空或损坏')
             return res
     except OSError:
@@ -1740,8 +1757,13 @@ def process_one(path, ne, opt, dry=False, report=None):
     ainfo = None
     if opt.use_duration:
         rp('解析', '读取视频时长/前奏')
-        ainfo = analyze_audio(path)
-        vdur, mstart, tail = ainfo['dur'], ainfo['onset'], ainfo['tail']
+        try:
+            ainfo = rf.analyze_audio(path) if rf is not None else analyze_audio(path)
+        except Exception:
+            ainfo = None
+        if not isinstance(ainfo, dict):
+            ainfo = {'dur': None, 'onset': None, 'tail': None}
+        vdur, mstart, tail = ainfo.get('dur'), ainfo.get('onset'), ainfo.get('tail')
         res['video_dur'] = vdur or 0
         res['tail'] = tail
 
@@ -1775,7 +1797,7 @@ def process_one(path, ne, opt, dry=False, report=None):
             cands = []
     if not cands or cands[0][1] < SCORE_MAYBE:
         try:
-            tiny = os.path.getsize(path) < 1 << 20
+            tiny = _size(path) < 1 << 20
         except OSError:
             tiny = False
         sc0 = cands[0][1] if cands else 0
@@ -1939,7 +1961,7 @@ def process_one(path, ne, opt, dry=False, report=None):
     if not dry:
         # 绝不拿「待复核 / 失败」的结果覆盖已有字幕：除非是用户在网页里手动选定的词条
         keep_old = (res['status'] != 'ok' and not song.get('picked')
-                    and os.path.exists(srt_path))
+                    and _exists(srt_path))
         if keep_old:
             res['kept'] = True
             tag = '待复核' if res['status'] == 'maybe' else '失败'
@@ -1949,8 +1971,11 @@ def process_one(path, ne, opt, dry=False, report=None):
         else:
             rp('写入', os.path.basename(srt_path))
             try:
-                with open(srt_path, 'w', encoding='utf-8-sig', newline='\n') as f:
-                    f.write(srt)
+                if rf is not None:
+                    rf.write(srt_path, srt)
+                else:
+                    with open(srt_path, 'w', encoding='utf-8-sig', newline='\n') as f:
+                        f.write(srt)
             except Exception as e:
                 res.update(status='fail', msg=f'写入失败：{e}')
     return res

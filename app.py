@@ -55,7 +55,7 @@ _spec = importlib.util.spec_from_loader('mvs_core', _loader)
 core = importlib.util.module_from_spec(_spec)
 _loader.exec_module(core)
 
-VERSION = '4.8'
+VERSION = '4.9'
 
 # ---------------- 配置（网页端可改） ----------------
 CFG_PATH = os.environ.get('MVS_CONFIG') or os.path.join(HERE, 'settings.json')
@@ -355,10 +355,13 @@ def patch_row(res):
     JOB.emit('update', row=res, counts=dict(JOB.counts))
 
 
-def run_job(folder, files, opt):
+def run_job(folder, files, opt, remote=None):
     ne = make_pool(getattr(opt, 'source', ''))
     if hasattr(core, 'reset_mt'):
         core.reset_mt()
+    prev_fs = getattr(core, 'REMOTE_FS', None)
+    if remote is not None:
+        core.REMOTE_FS = remote
 
     def work(path):
         if JOB.stop.is_set():
@@ -400,6 +403,8 @@ def run_job(folder, files, opt):
             JOB.running = False
         for row in leftovers:
             JOB.emit('update', row=row)
+        if remote is not None:
+            core.REMOTE_FS = prev_fs
         JOB.emit('done', stopped=JOB.stop.is_set(), done=JOB.done, total=JOB.total,
                  counts=dict(JOB.counts))
 
@@ -1180,7 +1185,7 @@ def _smb_err(ex):
     s = f'{type(ex).__name__}: {ex}'
     low = s.lower()
     if 'no module named' in low and ('smbclient' in low or 'smbprotocol' in low or 'spnego' in low):
-        return 'SMB 组件没装好（请升级到 4.8 镜像，或把 SMB 依赖放到 /app/vendor）'
+        return 'SMB 组件没装好（请升级到 4.8 及以上镜像，或把 SMB 依赖放到 /app/vendor）'
     if 'logon' in low or 'auth' in low or 'password' in low or 'access_denied' in low:
         return 'SMB 登录失败（检查用户名、密码、域名）'
     if 'guest' in low and ('signing' in low or 'encrypt' in low):
@@ -1385,19 +1390,34 @@ class _SmbFS:
             self._connect()
             path = self._unc(rel)
             try:
-                # 先按「打开已有文件」写，写成功再截断；别一上来 wb 把原字幕清空，断网就没了
+                # 已存在就先按「打开已有文件」写（r+b），写完再截断：别一上来覆盖把原字幕清空，断网就没了
+                trunc = True
                 try:
                     fh = smbclient.open_file(path, mode='r+b', **self._kw())
                 except Exception as ex:
                     low = f'{type(ex).__name__}: {ex}'.lower()
-                    if 'not_found' in low or 'not found' in low or 'no such' in low:
-                        fh = smbclient.open_file(path, mode='wb', **self._kw())
-                    else:
+                    if not ('not_found' in low or 'not found' in low or 'no such' in low
+                            or 'no_such_file' in low or 'object_name_not_found' in low
+                            or '0xc0000034' in low or '0xc000000f' in low):
                         raise
+                    # 新文件：优先 xb（CreateNew）；wb（FILE_OVERWRITE_IF）在部分 SMB 实现
+                    # （如 impacket）上不兼容还会留 0 字节文件，只作最后兜底
+                    trunc = False
+                    try:
+                        fh = smbclient.open_file(path, mode='xb', **self._kw())
+                    except Exception as ex2:
+                        low2 = f'{type(ex2).__name__}: {ex2}'.lower()
+                        if ('exists' in low2 or 'exist' in low2 or 'collision' in low2
+                                or '0xc0000035' in low2):
+                            fh = smbclient.open_file(path, mode='r+b', **self._kw())
+                            trunc = True
+                        else:
+                            fh = smbclient.open_file(path, mode='wb', **self._kw())
                 with fh:
                     fh.seek(0)
                     fh.write(data)
-                    fh.truncate(len(data))
+                    if trunc:
+                        fh.truncate(len(data))
                     fh.flush()
             except Exception as ex:
                 if _smb_fatal(ex):
@@ -1548,6 +1568,168 @@ def _remote_sibling_srt(lib, rel):
     return ''
 
 
+def _remote_file_entry(lib, rel):
+    """从父目录缓存里找一个文件条目（缓存没有该目录时拉一次）；找不到返回 None。"""
+    try:
+        rel = _norm_rel(rel)
+    except RemoteError:
+        return None
+    if not rel:
+        return None
+    parent, _, name = rel.rpartition('/')
+    rec = _r_get_cache(lib, parent)
+    if rec is None:
+        try:
+            rec = _r_fetch(lib, parent)
+        except RemoteError:
+            return None
+    for e in rec['entries']:
+        if e.get('name') == name:
+            return e
+    return None
+
+
+def _remote_exists_vp(vp):
+    lib, rel = parse_vpath(vp)
+    if not lib or not rel:
+        return False
+    e = _remote_file_entry(lib, rel)
+    return bool(e and not e.get('is_dir'))
+
+
+def _remote_note_file(lib, rel, size=0):
+    """写回远程文件后同步父目录缓存：列表/预览马上能认出新字幕，不用重读网络。"""
+    rel = _norm_rel(rel)
+    parent, _, name = rel.rpartition('/')
+    rec = _r_get_cache(lib, parent)
+    if rec is None:
+        return
+    ents = [e for e in rec['entries']
+            if not (not e.get('is_dir') and e.get('name') == name)]
+    ents.append({'name': name, 'is_dir': False, 'size': int(size or 0),
+                 'mtime': time.time()})
+    _r_put_cache(lib, parent, {'ts': rec.get('ts') or time.time(),
+                               'entries': _r_norm_entries(ents)})
+
+
+def _remote_video_ok(raw):
+    """虚拟路径 → (lib, rel)，要求是已挂载库里的视频文件；不合法返回 (None, None)。"""
+    lib, rel = parse_vpath(raw)
+    if not lib or not rel or not rel.lower().endswith(core.VIDEO_EXT):
+        return None, None
+    e = _remote_file_entry(lib, rel)
+    if not e or e.get('is_dir'):
+        return None, None
+    return lib, rel
+
+
+def _vp_or_local_exists(p):
+    if is_remote_path(p):
+        return _remote_exists_vp(p)
+    return os.path.exists(p)
+
+
+def _remote_videos(lib, rel, max_files=3000, workers=6, depth=8):
+    """广度优先列出远程目录下的视频（读目录缓存、同层并发，受每库信号量限制）。
+
+    返回 [(relpath, has_srt)]，按路径排序。根目录读不了会抛 RemoteError。
+    """
+    rel = _norm_rel(rel) if rel else ''
+    root_ents, _ = r_entries(lib, rel, wait=True)
+    out = []
+    layer = [(rel, root_ents)]
+    seen = {rel}
+    lvl = 0
+    while layer and lvl <= depth and len(out) < max_files:
+        nxt = []
+        for d, ents in layer:
+            by_low = {}
+            for e in ents:
+                nm = e.get('name') or ''
+                if nm and not e.get('is_dir'):
+                    by_low.setdefault(nm.lower(), e)
+            for e in ents:
+                nm = e.get('name') or ''
+                if not nm or nm.startswith('.'):
+                    continue
+                if e.get('is_dir'):
+                    if lvl < depth:
+                        nxt.append((d + '/' + nm) if d else nm)
+                    continue
+                if not nm.lower().endswith(core.VIDEO_EXT):
+                    continue
+                stem = os.path.splitext(nm)[0]
+                has_srt = False
+                for cand in (stem + '.zh.srt', stem + '.srt'):
+                    se = by_low.get(cand.lower())
+                    if se and int(se.get('size') or 0) > 0:
+                        has_srt = True
+                        break
+                out.append(((d + '/' + nm) if d else nm, has_srt))
+                if len(out) >= max_files:
+                    break
+            if len(out) >= max_files:
+                break
+        if len(out) >= max_files or lvl >= depth:
+            break
+        nxt = [x for x in nxt if x not in seen][:200]
+        if not nxt:
+            break
+        seen.update(nxt)
+
+        def _ls(d):
+            try:
+                ents, _st = r_entries(lib, d, wait=True)
+                return d, ents
+            except Exception:
+                return d, None
+
+        try:
+            with ThreadPoolExecutor(max_workers=max(1, min(workers, len(nxt)))) as ex:
+                got = list(ex.map(_ls, nxt))
+        except Exception:
+            got = []
+        layer = [(d, ents) for d, ents in got if ents is not None]
+        lvl += 1
+    out.sort(key=lambda x: x[0].lower())
+    return out
+
+
+def remote_listing(vp):
+    """远程目录浏览：vp 为 'remote:' 时列出全部已挂载的远程库；否则列该目录的子目录。"""
+    if vp == 'remote:':
+        items = []
+        for x in load_libs():
+            if is_remote_lib(x):
+                items.append({'name': x.get('name') or '', 'path': vpath(x, ''),
+                              'type': 'dir', 'kind': lib_kind(x), 'videos': 0})
+        items.sort(key=lambda x: (x.get('kind') or '', (x.get('name') or '').lower()))
+        return {'path': 'remote:', 'parent': '', 'items': items, 'remote_root': True}
+    lib, rel = parse_vpath(vp)
+    if not lib:
+        return {'error': '远程挂载不存在或已移除', 'items': []}
+    try:
+        ents, _stale = r_entries(lib, rel, wait=True)
+    except RemoteError as e:
+        return {'error': str(e), 'items': []}
+    items = []
+    for e in ents:
+        nm = e.get('name') or ''
+        if not nm or nm.startswith('.'):
+            continue
+        full = (rel + '/' + nm) if rel else nm
+        if e.get('is_dir'):
+            items.append({'name': nm, 'path': vpath(lib, full), 'type': 'dir', 'videos': 0})
+        elif nm.lower().endswith(core.VIDEO_EXT):
+            items.append({'name': nm, 'path': vpath(lib, full), 'type': 'file',
+                          'size': int(e.get('size') or 0)})
+    items.sort(key=lambda x: (x['type'] != 'dir', x['name'].lower()))
+    parent = vpath(lib, rel.rpartition('/')[0]) if rel else 'remote:'
+    return {'path': vpath(lib, rel), 'parent': parent, 'items': items,
+            'lib': lib.get('id'), 'lib_name': lib.get('name') or '',
+            'kind': lib_kind(lib), 'rel': rel}
+
+
 def _remote_read_small(lib, rel, limit=4 * 1024 * 1024):
     sem = _r_sem_for(lib)
     if not sem.acquire(timeout=REMOTE_CONNECT_TIMEOUT + REMOTE_READ_TIMEOUT + 5):
@@ -1574,6 +1756,47 @@ def _remote_write_small(lib, rel, data):
         raise RemoteError(str(ex)[:140]) from ex
     finally:
         sem.release()
+
+
+class _RemoteJobFS:
+    """core.process_one 的远程路径适配器（WebDAV / SMB）。
+
+    core 只认本地路径：exists / getsize / 写文件 / 读时长这几处通过它改成远程操作。
+    读时长/前奏时把回环 /api/video 地址交给 ffmpeg，按 Range 只取需要的片段，不整片下载。
+    """
+
+    def _split(self, vp):
+        lib, rel = parse_vpath(vp)
+        if not lib:
+            raise OSError('远程挂载不存在或已移除')
+        return lib, rel
+
+    def exists(self, vp):
+        lib, rel = self._split(vp)
+        e = _remote_file_entry(lib, rel)
+        return bool(e and not e.get('is_dir'))
+
+    def size(self, vp):
+        lib, rel = self._split(vp)
+        e = _remote_file_entry(lib, rel)
+        if not e:
+            return None
+        return int(e.get('size') or 0)
+
+    def write(self, vp, text):
+        lib, rel = self._split(vp)
+        data = text.encode('utf-8-sig')
+        _remote_write_small(lib, rel, data)
+        _remote_note_file(lib, rel, len(data))
+
+    def analyze_audio(self, vp):
+        try:
+            a = core.analyze_audio(_loopback_url(vp))
+            if isinstance(a, dict):
+                return a
+        except Exception:
+            pass
+        return {'dur': None, 'onset': None, 'tail': None}
 
 
 def _loopback_url(vp):
@@ -1986,40 +2209,170 @@ def _parse_cn_name(bio):
     return ''
 
 
-def _qq_singer_detail(s, mid):
-    """抓 QQ 音乐歌手页内嵌数据（简介 + 头像 + 关注数）。失败时返回空壳。"""
-    info = {'name': '', 'bio': '', 'pic': '', 'pmid': mid, 'ok': False, 'cn': '',
-            'concern': 0, 'songs': 0, 'albums': 0, 'mvs': 0}
+QQ_SINGER_DESC = 'https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_singer_desc.fcg'
+QQ_MUSICU = 'https://u.y.qq.com/cgi-bin/musicu.fcg'
+
+
+def _qq_singer_page(s, mid, tries=3):
+    """抓 QQ 歌手页内嵌的 window.__INITIAL_DATA__ 里的 singerDetail。
+
+    QQ 偶尔（实测约 1/6）会返回不含任何歌手数据的 SPA 空壳页（十几 KB、没有
+    __INITIAL_DATA__），这时重试一两次通常就能拿到完整页；都拿不到返回 None。
+    """
+    for _ in range(max(1, tries)):
+        try:
+            r = s.get(QQ_SINGER_PAGE + mid, headers={'Referer': 'https://y.qq.com/'}, timeout=12)
+            t = r.text or ''
+            i = t.find('window.__INITIAL_DATA__')
+            if r.status_code != 200 or i < 0:
+                continue
+            j = t.find('{', i)
+            raw = re.sub(r'(:|,)\s*undefined', lambda m: m.group(1) + 'null', t[j:])
+            d, _ = json.JSONDecoder().raw_decode(raw)
+            sd = d.get('singerDetail') or {}
+            if (sd.get('basic_info') or {}).get('name'):
+                return sd
+        except Exception:
+            pass
+    return None
+
+
+def _qq_singer_fallback(s, mid):
+    """歌手页拿不到数据时的兜底：主页头部接口（名字/头像/关注数）+ 简介 XML。"""
+    out = {}
     try:
-        r = s.get(QQ_SINGER_PAGE + mid, headers={'Referer': 'https://y.qq.com/'}, timeout=12)
-        t = r.text or ''
-        i = t.find('window.__INITIAL_DATA__')
-        if r.status_code != 200 or i < 0:
-            return info
-        j = t.find('{', i)
-        raw = re.sub(r'(:|,)\s*undefined', lambda m: m.group(1) + 'null', t[j:])
-        d, _ = json.JSONDecoder().raw_decode(raw)
-        sd = d.get('singerDetail') or {}
-        bi = sd.get('basic_info') or {}
-        ex = sd.get('ex_info') or {}
-        if not bi.get('name'):
-            return info
-        info['ok'] = True
-        info['name'] = bi.get('name') or ''
-        info['pic'] = (sd.get('pic') or {}).get('pic') or ''
-        info['pmid'] = bi.get('singer_pmid') or mid
-        info['bio'] = (_clean_html_text(sd.get('descstr')) or
-                       _clean_html_text(ex.get('desc')) or
-                       _clean_html_text(sd.get('shortdesc')))
-        info['cn'] = _parse_cn_name(info['bio'])
-        for k, src in (('concern', 'concernNum'), ('songs', 'songTotalNum'),
-                       ('albums', 'albumTotalNum'), ('mvs', 'mvTotalNum')):
+        body = {'comm': {'ct': 11, 'cv': 0},
+                'req': {'module': 'music.UnifiedHomepage.UnifiedHomepageSvr',
+                        'method': 'GetHomepageHeader', 'param': {'SingerMid': mid}}}
+        r = s.post(QQ_MUSICU, data=json.dumps(body),
+                   headers={'Referer': 'https://y.qq.com/'}, timeout=10)
+        d = (r.json() or {})
+        d = ((d.get('req') or {}).get('data') or {}) if isinstance(d, dict) else {}
+        info = (d.get('Info') or {}) if isinstance(d, dict) else {}
+        sg = info.get('Singer') or {}
+        if sg.get('Name'):
+            out['name'] = sg.get('Name') or ''
+            out['pmid'] = sg.get('SingerPMid') or ''
+            out['pic'] = QQ_PIC_TMPL.format(sg.get('SingerPMid') or mid)
             try:
-                info[k] = int(sd.get(src) or 0)
+                out['concern'] = int((info.get('FansNum') or {}).get('Num') or 0)
             except Exception:
-                info[k] = 0
+                pass
     except Exception:
         pass
+    try:
+        r = s.get(QQ_SINGER_DESC,
+                  params={'singermid': mid, 'format': 'xml', 'outCharset': 'utf-8', 'utf8': 1},
+                  headers={'Referer': 'https://y.qq.com/'}, timeout=10)
+        t = r.text or ''
+        m = re.search(r'<desc>\s*<!\[CDATA\[(.*?)\]\]>\s*</desc>', t, re.S)
+        if not m:
+            m = re.search(r'<desc>(.*?)</desc>', t, re.S)
+        if m:
+            bio = _clean_html_text(m.group(1))
+            if bio:
+                out['bio'] = bio
+    except Exception:
+        pass
+    return out
+
+
+def qq_probe(mid):
+    """诊断 QQ 歌手资料抓取：分步返回歌手页 / 头部接口 / 简介 XML / 头像 的结果。"""
+    out = {}
+    try:
+        s = _artist_session()
+    except Exception as e:
+        return {'error': f'会话创建失败：{e}'}
+    # 1) 歌手页（逐次记录）
+    tries = []
+    for i in range(3):
+        try:
+            r = s.get(QQ_SINGER_PAGE + mid, headers={'Referer': 'https://y.qq.com/'}, timeout=12)
+            t = r.text or ''
+            tries.append({'status': r.status_code, 'len': len(t),
+                          'initial': 'window.__INITIAL_DATA__' in t})
+        except Exception as e:
+            tries.append({'err': f'{type(e).__name__}: {str(e)[:100]}'})
+    out['page_tries'] = tries
+    # 2) 头部接口
+    try:
+        body = {'comm': {'ct': 11, 'cv': 0},
+                'req': {'module': 'music.UnifiedHomepage.UnifiedHomepageSvr',
+                        'method': 'GetHomepageHeader', 'param': {'SingerMid': mid}}}
+        r = s.post(QQ_MUSICU, data=json.dumps(body),
+                   headers={'Referer': 'https://y.qq.com/'}, timeout=10)
+        d = r.json()
+        req = (d.get('req') or {}) if isinstance(d, dict) else {}
+        out['header'] = {'status': r.status_code, 'code': req.get('code'),
+                         'has_info': bool((req.get('data') or {}).get('Info'))}
+    except Exception as e:
+        out['header'] = {'err': f'{type(e).__name__}: {str(e)[:100]}'}
+    # 3) 简介 XML
+    try:
+        r = s.get(QQ_SINGER_DESC,
+                  params={'singermid': mid, 'format': 'xml', 'outCharset': 'utf-8', 'utf8': 1},
+                  headers={'Referer': 'https://y.qq.com/'}, timeout=10)
+        t = r.text or ''
+        m = re.search(r'<desc>\s*<!\[CDATA\[(.*?)\]\]>\s*</desc>', t, re.S)
+        out['desc'] = {'status': r.status_code, 'len': len(t), 'matched': bool(m),
+                       'bio_len': len(m.group(1)) if m else 0, 'head': t[:60]}
+    except Exception as e:
+        out['desc'] = {'err': f'{type(e).__name__}: {str(e)[:100]}'}
+    # 4) 头像
+    try:
+        u = QQ_PIC_TMPL.format(mid)
+        r = s.get(u, headers={'Referer': 'https://y.qq.com/'}, timeout=10)
+        out['pic'] = {'status': r.status_code, 'len': len(r.content or b''),
+                      'ct': r.headers.get('content-type')}
+    except Exception as e:
+        out['pic'] = {'err': f'{type(e).__name__}: {str(e)[:100]}'}
+    info = _qq_singer_detail(s, mid)
+    out['detail'] = {k: (v[:40] if isinstance(v, str) else v) for k, v in info.items()}
+    return out
+
+
+def _qq_singer_detail(s, mid):
+    """抓 QQ 音乐歌手资料（简介 + 头像 + 关注数）。
+
+    优先解析歌手页内嵌数据（空壳页自动重试），缺简介/头像或彻底拿不到时用
+    主页头部接口 + 歌手简介 XML 兜底，避免「能搜到歌手却抓不到资料」。
+    """
+    info = {'name': '', 'bio': '', 'pic': '', 'pmid': mid, 'ok': False, 'cn': '',
+            'concern': 0, 'songs': 0, 'albums': 0, 'mvs': 0}
+    sd = _qq_singer_page(s, mid)
+    if sd:
+        try:
+            bi = sd.get('basic_info') or {}
+            ex = sd.get('ex_info') or {}
+            info['ok'] = True
+            info['name'] = bi.get('name') or ''
+            info['pic'] = (sd.get('pic') or {}).get('pic') or ''
+            info['pmid'] = bi.get('singer_pmid') or mid
+            info['bio'] = (_clean_html_text(sd.get('descstr')) or
+                           _clean_html_text(ex.get('desc')) or
+                           _clean_html_text(sd.get('shortdesc')))
+            info['cn'] = _parse_cn_name(info['bio'])
+            for k, src in (('concern', 'concernNum'), ('songs', 'songTotalNum'),
+                           ('albums', 'albumTotalNum'), ('mvs', 'mvTotalNum')):
+                try:
+                    info[k] = int(sd.get(src) or 0)
+                except Exception:
+                    info[k] = 0
+        except Exception:
+            info['ok'] = False
+    need_fb = (not info['ok']) or (not info['bio']) or (not info['pic']) or (not info['name'])
+    if need_fb:
+        fb = _qq_singer_fallback(s, mid)
+        if fb and (fb.get('name') or fb.get('bio') or fb.get('pic')):
+            info['ok'] = True
+            info['name'] = info['name'] or fb.get('name') or ''
+            info['bio'] = info['bio'] or fb.get('bio') or ''
+            info['pic'] = info['pic'] or fb.get('pic') or ''
+            info['pmid'] = fb.get('pmid') or info['pmid'] or mid
+            info['concern'] = info['concern'] or fb.get('concern') or 0
+            if info['bio'] and not info.get('cn'):
+                info['cn'] = _parse_cn_name(info['bio'])
     return info
 
 
@@ -2921,13 +3274,35 @@ class Handler(BaseHTTPRequestHandler):
             return self._preview_stream(q)
 
         if path == '/api/browse':
-            p = safe_path((q.get('path') or [ROOT])[0])
+            rawp = (q.get('path') or [ROOT])[0]
+            if is_remote_path(rawp) or rawp == 'remote:':
+                rl = remote_listing(rawp)
+                return self._json(rl, 400 if rl.get('error') else 200)
+            p = safe_path(rawp)
             if not p or not os.path.isdir(p):
                 return self._json({'error': '目录不存在或不在允许范围', 'items': []}, 400)
             return self._json(dir_listing(p))
 
         if path == '/api/list':
-            p = safe_path((q.get('path') or [''])[0])
+            rawp = (q.get('path') or [''])[0].strip()
+            if is_remote_path(rawp):
+                lib, rel = parse_vpath(rawp)
+                if not lib:
+                    return self._json({'error': '远程挂载不存在或已移除'}, 404)
+                try:
+                    vids = _remote_videos(lib, rel)
+                except RemoteError as e:
+                    return self._json({'error': str(e)}, 502)
+                rows = []
+                for rp, has_srt in vids[:3000]:
+                    vp = vpath(lib, rp)
+                    artist, title = core.parse_media_name(vp)
+                    rows.append({'file': vp, 'name': rp.rpartition('/')[2] or rp,
+                                 'artist': artist, 'title': title,
+                                 'srt': (vp + '.srt') if has_srt else ''})
+                return self._json({'ok': True, 'path': vpath(lib, rel), 'total': len(vids),
+                                   'files': rows, 'remote': True})
+            p = safe_path(rawp)
             if not p or not os.path.isdir(p):
                 return self._json({'error': '目录不存在或不在允许范围'}, 400)
             files = core.collect_videos(p, True)
@@ -2980,7 +3355,7 @@ class Handler(BaseHTTPRequestHandler):
                 svp = vpath(lib, srel)
                 off = LOCAL_OFF.get(svp, 0)
                 return self._json({'cues': cues, 'offset': off,
-                                   'src': '本地字幕', 'local': True, 'path': svp})
+                                   'src': '远程字幕', 'local': True, 'path': svp})
             # 必须过 safe_path：下面会用它拼出字幕路径并读文件，
             # 不校验就能读容器里任意 .srt / .zh.srt。
             f = safe_path(rawf) or ''
@@ -3251,8 +3626,13 @@ class Handler(BaseHTTPRequestHandler):
             body = {}
 
         if u.path == '/api/artist_bind':
-            return self._json(bind_artist(body.get('name'), body.get('source'),
-                                         body.get('id') or body.get('mid')))
+            # 网易云绑定用数字 id；QQ 音乐必须用字母数字的 mid（数字 id 不是 mid，之前误传给 QQ 导致抓不到资料）
+            _src = (body.get('source') or '').strip()
+            if _src == 'qq':
+                _ident = body.get('mid') or body.get('id')
+            else:
+                _ident = body.get('id') or body.get('mid')
+            return self._json(bind_artist(body.get('name'), _src, _ident))
         if u.path == '/api/start':
             return self._start(body)
         if u.path == '/api/config':
@@ -3261,6 +3641,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._proxy_test(body)
         if u.path == '/api/yt_probe':
             return self._yt_probe(body)
+        if u.path == '/api/qq_probe':
+            return self._json({'ok': True, 'result': qq_probe((body.get('mid') or '').strip())})
         if u.path == '/api/yt_test':
             return self._yt_test(body)
         if u.path == '/api/stop':
@@ -3391,26 +3773,71 @@ class Handler(BaseHTTPRequestHandler):
         if JOB.running:
             return self._json({'error': '已有任务在跑'}, 409)
         redo = bool(body.get('redownload'))       # 重新下载：接着现有表格跑，强制覆盖
-        folder = safe_path((body.get('folder') or '').strip())
-        want = body.get('files') or []          # 直接指定要处理的视频（容器内绝对路径）
-        if want:
+        folder_raw = (body.get('folder') or '').strip()
+        want = body.get('files') or []          # 直接指定要处理的视频
+        remote_mode = is_remote_path(folder_raw) or any(
+            is_remote_path(str(x).strip()) for x in want)
+        remote_fs = None
+        if remote_mode:
+            # 远程挂载（WebDAV / SMB）：路径为 dav://<库id>/<相对路径> 虚拟路径
+            want_s = [str(x).strip() for x in want if str(x).strip()]
+            if want_s and not all(is_remote_path(x) for x in want_s):
+                return self._json({'error': '不能把本地文件和远程文件放在同一批处理'}, 400)
+            lib = rel = None
             files, seen = [], set()
-            for x in want:
-                p = safe_path(str(x).strip())
-                if p and os.path.isfile(p) and p.lower().endswith(core.VIDEO_EXT) and p not in seen:
-                    seen.add(p)
-                    files.append(p)
-            if not files:
-                return self._json({'error': '指定的文件都不存在或不在挂载目录里'}, 400)
-            if not (body.get('folder') or '').strip():
-                folder = os.path.dirname(files[0])       # 重新下载不传目录时按文件推断
+            if want_s:
+                for vp in want_s:
+                    lib2, rel2 = _remote_video_ok(vp)
+                    if not lib2 or vp in seen:
+                        continue
+                    if lib is not None and lib2.get('id') != lib.get('id'):
+                        return self._json({'error': '一次只能处理同一个远程库里的文件'}, 400)
+                    lib, rel = lib2, rel2
+                    seen.add(vp)
+                    files.append(vpath(lib, rel))
+                if not files:
+                    return self._json({'error': '指定的文件都不存在或已从远程移除'}, 400)
+                if folder_raw and is_remote_path(folder_raw):
+                    libf, relf = parse_vpath(folder_raw)
+                    if not libf or libf.get('id') != lib.get('id'):
+                        return self._json({'error': '文件夹和文件不在同一个远程库'}, 400)
+                    folder = vpath(libf, relf)
+                else:
+                    folder = vpath(lib, rel.rpartition('/')[0])   # 重新下载不传目录时按文件推断
+            else:
+                lib, rel = parse_vpath(folder_raw)
+                if not lib:
+                    return self._json({'error': '远程挂载不存在或已移除'}, 400)
+                folder = vpath(lib, rel)
+                try:
+                    vids = _remote_videos(lib, rel)
+                except RemoteError as e:
+                    return self._json({'error': '读取远程目录失败：' + str(e)}, 502)
+                files = [vpath(lib, rp) for rp, _ok in vids]
+            remote_fs = _RemoteJobFS()
         else:
-            if not folder or not os.path.isdir(folder):
-                return self._json({'error': '文件夹不存在（要挂载进容器才可见）'}, 400)
-            files = core.collect_videos(folder, True)
+            folder = safe_path(folder_raw)
+            if want:
+                files, seen = [], set()
+                for x in want:
+                    p = safe_path(str(x).strip())
+                    if p and os.path.isfile(p) and p.lower().endswith(core.VIDEO_EXT) and p not in seen:
+                        seen.add(p)
+                        files.append(p)
+                if not files:
+                    return self._json({'error': '指定的文件都不存在或不在挂载目录里'}, 400)
+                if not folder_raw:
+                    folder = os.path.dirname(files[0])       # 重新下载不传目录时按文件推断
+            else:
+                if not folder or not os.path.isdir(folder):
+                    return self._json({'error': '文件夹不存在（要挂载进容器才可见）'}, 400)
+                files = core.collect_videos(folder, True)
         only = (body.get('only') or '').strip()
         if only:
-            files = [f for f in files if only.lower() in os.path.basename(f).lower()]
+            if remote_mode:
+                files = [f for f in files if only.lower() in f.rpartition('/')[2].lower()]
+            else:
+                files = [f for f in files if only.lower() in os.path.basename(f).lower()]
         if not files:
             return self._json({'error': '该目录下没有视频文件'}, 400)
 
@@ -3464,10 +3891,11 @@ class Handler(BaseHTTPRequestHandler):
                  counts=dict(JOB.counts))
         for row in pending:
             JOB.emit('update', row=row)
-        JOB.thread = threading.Thread(target=run_job, args=(folder, files, opt), daemon=True)
+        JOB.thread = threading.Thread(target=run_job, args=(folder, files, opt, remote_fs),
+                                      daemon=True)
         JOB.thread.start()
         return self._json({'ok': True, 'total': len(files), 'folder': folder,
-                           'append': append})
+                           'append': append, 'remote': remote_mode})
 
     def _config(self, body):
         if 'proxy' not in body:
@@ -3544,8 +3972,16 @@ class Handler(BaseHTTPRequestHandler):
         if not files:
             one = (body.get('file') or '').strip()
             files = [one] if one else []
-        files = [safe_path(str(x).strip()) for x in files]
-        files = [f for f in files if f]
+        out_files = []
+        for x in files:
+            x = str(x).strip()
+            if is_remote_path(x):
+                out_files.append(x)          # 远程行直接按虚拟路径当 key
+            else:
+                pp = safe_path(x)
+                if pp:
+                    out_files.append(pp)
+        files = out_files
         if not files:
             return self._json({'error': '缺少文件'}, 400)
         undo = bool(body.get('undo'))
@@ -3553,7 +3989,7 @@ class Handler(BaseHTTPRequestHandler):
         with JOB.lock:
             for f in files:
                 row = JOB.by_file.get(f)
-                name = os.path.basename(f)
+                name = f.rstrip('/').rpartition('/')[2] or f
                 if not row:
                     err = f'没有这条记录：{name}'
                     break
@@ -3575,7 +4011,7 @@ class Handler(BaseHTTPRequestHandler):
                     if st == 'ok' and not row.get('accepted'):
                         continue                       # 本来就是成功，不用确认
                     srt = row.get('srt')
-                    if not srt or not os.path.exists(srt):
+                    if not srt or not _vp_or_local_exists(srt):
                         err = f'{name} 还没有字幕可确认，先重下'
                         break
                     row['prev_status'] = st or 'maybe'
@@ -3602,12 +4038,28 @@ class Handler(BaseHTTPRequestHandler):
         if not row:
             return self._json({'error': '没有这条记录'}, 400)
         srt = row.get('srt')
-        if not srt or not os.path.exists(srt):
+        if not srt:
             return self._json({'error': '该文件还没有 .srt'}, 400)
-        try:
-            core.shift_srt_file(srt, delta)
-        except Exception as e:
-            return self._json({'error': f'调整失败：{e}'}, 500)
+        if is_remote_path(srt):
+            lib, rel = parse_vpath(srt)
+            if not lib or not rel:
+                return self._json({'error': '远程挂载不存在或已移除'}, 400)
+            try:
+                data = _remote_read_small(lib, rel, 4 * 1024 * 1024)
+                txt = data.decode('utf-8-sig', 'ignore')
+                new = core.shift_srt_text(txt, delta)
+                _remote_write_small(lib, rel, new.encode('utf-8-sig'))
+            except Exception as e:
+                return self._json({'error': f'调整失败：{e}'}, 500)
+            svp = vpath(lib, rel)
+            LOCAL_OFF[svp] = round(LOCAL_OFF.get(svp, 0.0) + delta, 2)
+        else:
+            if not os.path.exists(srt):
+                return self._json({'error': '该文件还没有 .srt'}, 400)
+            try:
+                core.shift_srt_file(srt, delta)
+            except Exception as e:
+                return self._json({'error': f'调整失败：{e}'}, 500)
         row['offset'] = round(float(row.get('offset') or 0) + delta, 2)
         row['basis'] = '手动调整'
         JOB.emit('update', row=row)
@@ -3668,9 +4120,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def _search(self, body):
         """手动选词：按关键词 + 指定源搜一批候选，不过滤低分，交给用户挑。"""
-        f = safe_path((body.get('file') or '').strip())
-        if not f or not os.path.isfile(f):
-            return self._json({'error': '文件不存在或不在挂载目录里'}, 400)
+        rawf = (body.get('file') or '').strip()
+        if is_remote_path(rawf):
+            lib, rel = _remote_video_ok(rawf)
+            if not lib:
+                return self._json({'error': '远程文件不存在或已从挂载移除'}, 400)
+            f = vpath(lib, rel)
+        else:
+            f = safe_path(rawf)
+            if not f or not os.path.isfile(f):
+                return self._json({'error': '文件不存在或不在挂载目录里'}, 400)
         row = JOB.by_file.get(f) or {}
         artist, title = core.parse_media_name(f)
         kw = (body.get('keyword') or '').strip()
@@ -3716,9 +4175,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _pick(self, body):
         """用户选定的词条 → 直接生成并覆盖这一个字幕文件。"""
-        f = safe_path((body.get('file') or '').strip())
-        if not f or not os.path.isfile(f):
-            return self._json({'error': '文件不存在或不在挂载目录里'}, 400)
+        rawf = (body.get('file') or '').strip()
+        remote = is_remote_path(rawf)
+        if remote:
+            lib, rel = _remote_video_ok(rawf)
+            if not lib:
+                return self._json({'error': '远程文件不存在或已从挂载移除'}, 400)
+            f = vpath(lib, rel)
+        else:
+            f = safe_path(rawf)
+            if not f or not os.path.isfile(f):
+                return self._json({'error': '文件不存在或不在挂载目录里'}, 400)
         # 只挡住「这一个文件」正在跑/还在队列里的情况：其它文件照常可以让用户改，
         # 否则任务一跑起来（可能几分钟）整个选词功能就不能用了。
         with JOB.lock:
@@ -3748,6 +4215,9 @@ class Handler(BaseHTTPRequestHandler):
                     'name': s.get('name') or '', 'artists': s.get('artists') or [],
                     'album': s.get('album') or '', 'duration': s.get('duration') or 0,
                     'yt': bool(s.get('yt')) or 'youtube' in (s.get('src') or '').lower()}
+        prev_fs = getattr(core, 'REMOTE_FS', None)
+        if remote:
+            core.REMOTE_FS = _RemoteJobFS()
         try:
             res = core.process_one(
                 f, make_pool(opt.pick.get('src') or ''), opt, dry=False,
@@ -3755,6 +4225,9 @@ class Handler(BaseHTTPRequestHandler):
                                                          stage=stage, info=info))
         except Exception as e:
             return self._json({'error': f'处理失败：{e}'}, 500)
+        finally:
+            if remote:
+                core.REMOTE_FS = prev_fs
         if res.get('status') == 'fail':
             return self._json({'ok': False, 'error': res.get('msg') or '生成失败'})
         old = JOB.by_file.get(f) or {}
