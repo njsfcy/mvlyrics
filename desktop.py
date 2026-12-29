@@ -111,7 +111,10 @@ def _setup_log(data):
 def _msgbox(text, title=APP_TITLE, icon=0x40):
     try:
         import ctypes
-        ctypes.windll.user32.MessageBoxW(None, text, title, icon)
+        u = ctypes.windll.user32
+        u.MessageBoxW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint]
+        u.MessageBoxW.restype = ctypes.c_int
+        u.MessageBoxW(None, text, title, icon)
     except Exception:
         try:
             print(text)
