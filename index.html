@@ -907,11 +907,12 @@
         background:rgba(20,26,36,.5);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16);backdrop-filter:none;-webkit-backdrop-filter:none}
   .theater .tacts button:hover{background:rgba(40,52,74,.74);box-shadow:inset 0 0 0 1px rgba(255,255,255,.26)}
   .theater .tacts #tClose{width:34px;padding:0;font-size:13px}
-  .pmodal h3 select.tcsel{flex:none;min-height:28px;padding:2px 26px 2px 9px;font-size:12px;border-radius:9px;
-        max-width:190px;background-position:calc(100% - 15px) 11px, calc(100% - 10px) 11px}
-  .theater .tacts select.tcsel{flex:none;min-height:30px;padding:2px 26px 2px 10px;font-size:12px;border-radius:9px;
-        background-color:rgba(20,26,36,.5);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16);
-        background-position:calc(100% - 15px) 12px, calc(100% - 10px) 12px}
+  .pmodal h3 select.tcsel{flex:none;min-height:24px;padding:1px 20px 1px 8px;font-size:11.5px;border-radius:8px;
+        max-width:110px;background-position:calc(100% - 12px) 9px, calc(100% - 7px) 9px}
+  .theater .tacts select.tcsel{flex:none;min-height:26px;padding:1px 20px 1px 8px;font-size:11.5px;border-radius:8px;
+        font-weight:400;color:rgba(232,238,248,.86);background-color:rgba(20,26,36,.34);
+        box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);
+        background-position:calc(100% - 12px) 10px, calc(100% - 7px) 10px}
   select.tcsel option{color:#e8eef8;background:#1b2330}
   .theater .tbottom{position:absolute;left:0;right:0;bottom:0;z-index:5;padding:26px 18px 14px;
         background:linear-gradient(0deg, rgba(0,0,0,.78), rgba(0,0,0,0));transition:opacity .25s ease}
@@ -1378,27 +1379,27 @@
     <h3><span class="ht">MV 预览与校准</span>
       <span class="t" id="pTitle"></span>
       <span class="srcbadge" id="pSrc" style="display:none"></span>
-      <select id="pTc" class="tcsel" title="在线转码（手动）：外网慢时选一档，按「分辨率+码率」重新编码；默认原画不转码" hidden>
-        <option value="">原画（不转码）</option>
-        <optgroup label="360p 流畅">
-          <option value="360:low">360p·低码率 ≈0.35 Mbps</option>
-          <option value="360:mid">360p·标准 ≈0.6 Mbps</option>
-          <option value="360:high">360p·高码率 ≈1 Mbps</option>
+      <select id="pTc" class="tcsel" title="在线转码（手动）：外网慢时选一档（分辨率 低/中/高 码率），默认原画不转码" hidden>
+        <option value="">原画</option>
+        <optgroup label="360p">
+          <option value="360:low">360p 低·0.35M</option>
+          <option value="360:mid">360p 中·0.6M</option>
+          <option value="360:high">360p 高·1M</option>
         </optgroup>
-        <optgroup label="480p 标清">
-          <option value="480:low">480p·低码率 ≈0.55 Mbps</option>
-          <option value="480:mid">480p·标准 ≈0.9 Mbps</option>
-          <option value="480:high">480p·高码率 ≈1.5 Mbps</option>
+        <optgroup label="480p">
+          <option value="480:low">480p 低·0.55M</option>
+          <option value="480:mid">480p 中·0.9M</option>
+          <option value="480:high">480p 高·1.5M</option>
         </optgroup>
-        <optgroup label="720p 高清">
-          <option value="720:low">720p·低码率 ≈1 Mbps</option>
-          <option value="720:mid">720p·标准 ≈1.8 Mbps</option>
-          <option value="720:high">720p·高码率 ≈3 Mbps</option>
+        <optgroup label="720p">
+          <option value="720:low">720p 低·1M</option>
+          <option value="720:mid">720p 中·1.8M</option>
+          <option value="720:high">720p 高·3M</option>
         </optgroup>
-        <optgroup label="1080p 超清">
-          <option value="1080:low">1080p·低码率 ≈1.8 Mbps</option>
-          <option value="1080:mid">1080p·标准 ≈3.5 Mbps</option>
-          <option value="1080:high">1080p·高码率 ≈5.5 Mbps</option>
+        <optgroup label="1080p">
+          <option value="1080:low">1080p 低·1.8M</option>
+          <option value="1080:mid">1080p 中·3.5M</option>
+          <option value="1080:high">1080p 高·5.5M</option>
         </optgroup>
       </select>
       <button id="pOpenExt" style="padding:4px 10px;font-size:12px" hidden
@@ -1454,31 +1455,31 @@
   <div class="ttop">
     <div class="ttitle"><b id="tName"></b><span id="tArtist"></span></div>
     <div class="tacts">
-      <select id="tTc" class="tcsel" title="在线转码（手动）：外网慢时选一档，按「分辨率+码率」重新编码；默认原画不转码" hidden>
-        <option value="">原画（不转码）</option>
-        <optgroup label="360p 流畅">
-          <option value="360:low">360p·低码率 ≈0.35 Mbps</option>
-          <option value="360:mid">360p·标准 ≈0.6 Mbps</option>
-          <option value="360:high">360p·高码率 ≈1 Mbps</option>
+      <select id="tTc" class="tcsel" title="在线转码（手动）：外网慢时选一档（分辨率 低/中/高 码率），默认原画不转码" hidden>
+        <option value="">原画</option>
+        <optgroup label="360p">
+          <option value="360:low">360p 低·0.35M</option>
+          <option value="360:mid">360p 中·0.6M</option>
+          <option value="360:high">360p 高·1M</option>
         </optgroup>
-        <optgroup label="480p 标清">
-          <option value="480:low">480p·低码率 ≈0.55 Mbps</option>
-          <option value="480:mid">480p·标准 ≈0.9 Mbps</option>
-          <option value="480:high">480p·高码率 ≈1.5 Mbps</option>
+        <optgroup label="480p">
+          <option value="480:low">480p 低·0.55M</option>
+          <option value="480:mid">480p 中·0.9M</option>
+          <option value="480:high">480p 高·1.5M</option>
         </optgroup>
-        <optgroup label="720p 高清">
-          <option value="720:low">720p·低码率 ≈1 Mbps</option>
-          <option value="720:mid">720p·标准 ≈1.8 Mbps</option>
-          <option value="720:high">720p·高码率 ≈3 Mbps</option>
+        <optgroup label="720p">
+          <option value="720:low">720p 低·1M</option>
+          <option value="720:mid">720p 中·1.8M</option>
+          <option value="720:high">720p 高·3M</option>
         </optgroup>
-        <optgroup label="1080p 超清">
-          <option value="1080:low">1080p·低码率 ≈1.8 Mbps</option>
-          <option value="1080:mid">1080p·标准 ≈3.5 Mbps</option>
-          <option value="1080:high">1080p·高码率 ≈5.5 Mbps</option>
+        <optgroup label="1080p">
+          <option value="1080:low">1080p 低·1.8M</option>
+          <option value="1080:mid">1080p 中·3.5M</option>
+          <option value="1080:high">1080p 高·5.5M</option>
         </optgroup>
       </select>
       <button id="tOpenExt" title="用本机默认播放器打开原文件（不经过浏览器解码）" hidden>本机播放</button>
-      <button id="tAdjust" title="打开歌词调整（偏移校准）">歌词调整</button>
+      <button id="tAdjust" title="打开歌词调整（偏移校准）">歌词</button>
       <button id="tClose" title="关闭 (Esc)">✕</button>
     </div>
   </div>
@@ -1888,8 +1889,8 @@ function watch(){
 async function loadState(){
   const s = await (await fetch('/api/state')).json();
   DESKTOP = !!s.desktop;
-  if ($('pTc')) $('pTc').hidden = DESKTOP;
-  if ($('tTc')) $('tTc').hidden = DESKTOP;
+  if ($('pTc')) { $('pTc').hidden = DESKTOP; tcFit($('pTc')); }
+  if ($('tTc')) { $('tTc').hidden = DESKTOP; tcFit($('tTc')); }
   TC_ENC = (s.tc && s.tc.enc) || '';
   seq = s.seq || 0;
   if (s.folder && !$('folder').value) $('folder').value = s.folder;
@@ -2276,6 +2277,20 @@ function tcLabel(tc){
 function tcHwName(enc){
   return ({qsv:'核显加速', vaapi:'核显加速', nvenc:'显卡加速'})[enc] || '';
 }
+// 转码下拉按当前选中项的文字收窄（不按最长选项撑开）
+function tcFit(sel){
+  if (!sel || !sel.options || sel.hidden) return;
+  const cs = getComputedStyle(sel);
+  const sp = document.createElement('span');
+  sp.style.cssText = 'position:absolute;left:-9999px;top:0;visibility:hidden;white-space:nowrap;font:' + cs.font;
+  sp.textContent = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : '';
+  document.body.appendChild(sp);
+  const w = sp.getBoundingClientRect().width;
+  sp.remove();
+  const pl = parseFloat(cs.paddingLeft) || 0, pr = parseFloat(cs.paddingRight) || 0;
+  const bl = parseFloat(cs.borderLeftWidth) || 0, br = parseFloat(cs.borderRightWidth) || 0;
+  sel.style.width = Math.ceil(w + pl + pr + bl + br) + 'px';
+}
 function streamUrl(file, mode, start, tc){
   return '/api/stream?file=' + encodeURIComponent(file)
        + '&mode=' + encodeURIComponent(mode || '')
@@ -2308,7 +2323,7 @@ function startStream(file, mode, start, gen, autoplay){
     if (gen !== PV.gen) return;
     if (PV.tc){
       setPMsg('转码播放失败，可切回原画观看。', '切回原画', () => {
-        PV.tc = ''; if ($('pTc')) $('pTc').value = '';
+        PV.tc = ''; if ($('pTc')) { $('pTc').value = ''; tcFit($('pTc')); }
         prepareVideo(file, gen, false, PV.base);
       });
     } else if (PV.mode === 'copy')
@@ -2386,7 +2401,7 @@ async function openPreview(file){
         gen: (PV.gen || 0) + 1, timer: 0, base: 0, dur: 0, mode: '', tc: '', pseq: 0,
         ready: false, autoplay: true, streaming: false};
   const gen = PV.gen;
-  if ($('pTc')) $('pTc').value = '';          // 每个视频都从「原画（不转码）」开始
+  if ($('pTc')) { $('pTc').value = ''; tcFit($('pTc')); }   // 每个视频都从「原画」开始
   $('pTitle').textContent = (file || '').split(/[\\/]/).pop();
   $('pPick').hidden = isRemFile(file);
   if ($('pOpenExt')) $('pOpenExt').hidden = !DESKTOP || isRemFile(file);
@@ -2525,6 +2540,7 @@ async function openLocalPlayer(file){
 }
 if ($('pTc')) $('pTc').addEventListener('change', e => {
   // 手动切换在线转码档位：不等原视频加载 / 不探测文件，立即从当前位置切到转码流
+  tcFit(e.target);
   if (!$('mPrev').classList.contains('show') || !PV.file) return;
   PV.tc = e.target.value;
   const t = pvTime();
@@ -3930,7 +3946,7 @@ function thStartStream(file, mode, start, gen, autoplay){
   v.onerror = () => {
     if (gen !== TH.gen) return;
     if (TH.tc){
-      TH.tc = ''; TH.hw = ''; if ($('tTc')) $('tTc').value = '';
+      TH.tc = ''; TH.hw = ''; if ($('tTc')) { $('tTc').value = ''; tcFit($('tTc')); }
       thRefreshMeta();
       thMsg('转码播放失败，正在切回原画…');
       thPrepare(file, gen, false, TH.base);
@@ -4030,7 +4046,7 @@ async function openTheater(v, artistName){
   const gen = ++TH.gen;
   const file = v.file;
   TH.file = file; TH.row = v; TH.cues = []; TH.base = 0; TH.dur = 0; TH.mode = '';
-  TH.tc = ''; TH.hw = ''; TH.pseq = 0; if ($('tTc')) $('tTc').value = '';
+  TH.tc = ''; TH.hw = ''; TH.pseq = 0; if ($('tTc')) { $('tTc').value = ''; tcFit($('tTc')); }
   TH.streaming = false; TH.playing = -2; TH.triedEnc = false; TH.adjusting = false;
   const title = (v.title || '').trim() || (v.name || '').replace(/\.[^.]+$/, '');
   $('tName').textContent = title;
@@ -4086,6 +4102,7 @@ function thFullscreen(){
 
 if ($('tTc')) $('tTc').addEventListener('change', e => {
   // 手动切换在线转码档位：不等原视频加载 / 不探测文件，立即从当前位置切到转码流
+  tcFit(e.target);
   if ($('theater').hidden || !TH.file) return;
   TH.tc = e.target.value;
   TH.hw = TH.tc ? TC_ENC : '';
