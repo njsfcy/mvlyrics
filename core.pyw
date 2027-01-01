@@ -1170,6 +1170,25 @@ def ffmpeg_exe():
     global FFMPEG
     if FFMPEG:
         return FFMPEG
+    # 优先用同目录自带 / 指定的 ffmpeg（Docker 镜像里 /app/ffmpeg 带硬件编码，
+    # 一份就能做音频分析/探时长，不必再塞一个 70 MB 的 imageio-ffmpeg）
+    cand = []
+    envp = os.environ.get('MVS_FFMPEG') or ''
+    if envp:
+        cand.append(envp)
+    try:
+        cand.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ffmpeg'))
+    except Exception:
+        pass
+    for p in cand:
+        try:
+            if p and os.path.isfile(p):
+                if not os.access(p, os.X_OK):
+                    os.chmod(p, 0o755)
+                FFMPEG = p
+                return FFMPEG
+        except OSError:
+            pass
     try:
         import imageio_ffmpeg
         FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
