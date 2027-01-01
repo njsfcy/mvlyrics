@@ -8,7 +8,7 @@
 | 项目 | 说明 |
 |---|---|
 | 镜像 | [`njsfcy/mvlyrics:4.11`](https://hub.docker.com/r/njsfcy/mvlyrics)（`latest` 同版本） |
-| 体积 / 平台 | 约 185 MB / linux-amd64 |
+| 体积 / 平台 | 约 176 MB / linux-amd64 |
 | 端口 | `20213` |
 
 ## 界面预览
