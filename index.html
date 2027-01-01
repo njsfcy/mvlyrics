@@ -880,6 +880,9 @@
   .theater{position:fixed;inset:0;z-index:46;background:#000;color:#fff;overflow:hidden;
         user-select:none;-webkit-user-select:none}
   .theater[hidden]{display:none}
+  /* RTX VSR / HDR：Chromium 只有在视频画面上没有 backdrop-filter 时才把视频交给硬件叠加层，
+     控件淡出到 opacity:0 时残留的模糊同样会拦截，所以播放器范围内一律不用背景模糊 */
+  .theater,.theater *{backdrop-filter:none !important;-webkit-backdrop-filter:none !important}
   .theater video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
   .theater input[type=range]{-webkit-appearance:none;appearance:none;height:4px;border-radius:99px;outline:none;
         background:linear-gradient(90deg,#7aa8ff var(--p,0%), rgba(255,255,255,.24) var(--p,0%))}
@@ -908,9 +911,10 @@
   .theater .tacts button:hover{background:rgba(40,52,74,.74);box-shadow:inset 0 0 0 1px rgba(255,255,255,.26)}
   .theater .tacts #tClose{width:34px;padding:0;font-size:13px}
   .pmodal h3 select.tcsel{flex:none;min-height:24px;padding:1px 20px 1px 8px;font-size:11.5px;border-radius:8px;
-        max-width:110px;background-position:calc(100% - 12px) 9px, calc(100% - 7px) 9px}
+        max-width:110px;background-position:calc(100% - 12px) 9px, calc(100% - 7px) 9px;
+        backdrop-filter:none !important;-webkit-backdrop-filter:none !important}
   .theater .tacts select.tcsel{flex:none;min-height:26px;padding:1px 20px 1px 8px;font-size:11.5px;border-radius:8px;
-        font-weight:400;color:rgba(232,238,248,.86);background-color:rgba(20,26,36,.34);
+        font-weight:400;color:rgba(232,238,248,.86);background-color:rgba(20,26,36,.62);
         box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);
         background-position:calc(100% - 12px) 10px, calc(100% - 7px) 10px}
   select.tcsel option{color:#e8eef8;background:#1b2330}
