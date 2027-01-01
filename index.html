@@ -907,6 +907,12 @@
         background:rgba(20,26,36,.5);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16);backdrop-filter:none;-webkit-backdrop-filter:none}
   .theater .tacts button:hover{background:rgba(40,52,74,.74);box-shadow:inset 0 0 0 1px rgba(255,255,255,.26)}
   .theater .tacts #tClose{width:34px;padding:0;font-size:13px}
+  .pmodal h3 select.tcsel{flex:none;min-height:28px;padding:2px 26px 2px 9px;font-size:12px;border-radius:9px;
+        max-width:190px;background-position:calc(100% - 15px) 11px, calc(100% - 10px) 11px}
+  .theater .tacts select.tcsel{flex:none;min-height:30px;padding:2px 26px 2px 10px;font-size:12px;border-radius:9px;
+        background-color:rgba(20,26,36,.5);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16);
+        background-position:calc(100% - 15px) 12px, calc(100% - 10px) 12px}
+  select.tcsel option{color:#e8eef8;background:#1b2330}
   .theater .tbottom{position:absolute;left:0;right:0;bottom:0;z-index:5;padding:26px 18px 14px;
         background:linear-gradient(0deg, rgba(0,0,0,.78), rgba(0,0,0,0));transition:opacity .25s ease}
   .theater .tseek{display:flex;align-items:center;margin-bottom:10px}
@@ -1372,6 +1378,29 @@
     <h3><span class="ht">MV 预览与校准</span>
       <span class="t" id="pTitle"></span>
       <span class="srcbadge" id="pSrc" style="display:none"></span>
+      <select id="pTc" class="tcsel" title="在线转码（手动）：外网慢时选一档，按「分辨率+码率」重新编码；默认原画不转码" hidden>
+        <option value="">原画（不转码）</option>
+        <optgroup label="360p 流畅">
+          <option value="360:low">360p·低码率 ≈0.35 Mbps</option>
+          <option value="360:mid">360p·标准 ≈0.6 Mbps</option>
+          <option value="360:high">360p·高码率 ≈1 Mbps</option>
+        </optgroup>
+        <optgroup label="480p 标清">
+          <option value="480:low">480p·低码率 ≈0.55 Mbps</option>
+          <option value="480:mid">480p·标准 ≈0.9 Mbps</option>
+          <option value="480:high">480p·高码率 ≈1.5 Mbps</option>
+        </optgroup>
+        <optgroup label="720p 高清">
+          <option value="720:low">720p·低码率 ≈1 Mbps</option>
+          <option value="720:mid">720p·标准 ≈1.8 Mbps</option>
+          <option value="720:high">720p·高码率 ≈3 Mbps</option>
+        </optgroup>
+        <optgroup label="1080p 超清">
+          <option value="1080:low">1080p·低码率 ≈1.8 Mbps</option>
+          <option value="1080:mid">1080p·标准 ≈3.5 Mbps</option>
+          <option value="1080:high">1080p·高码率 ≈5.5 Mbps</option>
+        </optgroup>
+      </select>
       <button id="pOpenExt" style="padding:4px 10px;font-size:12px" hidden
               title="用本机默认播放器打开原文件（不经过浏览器解码）">本机播放</button>
       <button id="pPick" style="padding:4px 10px;font-size:12px"
@@ -1425,6 +1454,29 @@
   <div class="ttop">
     <div class="ttitle"><b id="tName"></b><span id="tArtist"></span></div>
     <div class="tacts">
+      <select id="tTc" class="tcsel" title="在线转码（手动）：外网慢时选一档，按「分辨率+码率」重新编码；默认原画不转码" hidden>
+        <option value="">原画（不转码）</option>
+        <optgroup label="360p 流畅">
+          <option value="360:low">360p·低码率 ≈0.35 Mbps</option>
+          <option value="360:mid">360p·标准 ≈0.6 Mbps</option>
+          <option value="360:high">360p·高码率 ≈1 Mbps</option>
+        </optgroup>
+        <optgroup label="480p 标清">
+          <option value="480:low">480p·低码率 ≈0.55 Mbps</option>
+          <option value="480:mid">480p·标准 ≈0.9 Mbps</option>
+          <option value="480:high">480p·高码率 ≈1.5 Mbps</option>
+        </optgroup>
+        <optgroup label="720p 高清">
+          <option value="720:low">720p·低码率 ≈1 Mbps</option>
+          <option value="720:mid">720p·标准 ≈1.8 Mbps</option>
+          <option value="720:high">720p·高码率 ≈3 Mbps</option>
+        </optgroup>
+        <optgroup label="1080p 超清">
+          <option value="1080:low">1080p·低码率 ≈1.8 Mbps</option>
+          <option value="1080:mid">1080p·标准 ≈3.5 Mbps</option>
+          <option value="1080:high">1080p·高码率 ≈5.5 Mbps</option>
+        </optgroup>
+      </select>
       <button id="tOpenExt" title="用本机默认播放器打开原文件（不经过浏览器解码）" hidden>本机播放</button>
       <button id="tAdjust" title="打开歌词调整（偏移校准）">歌词调整</button>
       <button id="tClose" title="关闭 (Esc)">✕</button>
@@ -1836,6 +1888,9 @@ function watch(){
 async function loadState(){
   const s = await (await fetch('/api/state')).json();
   DESKTOP = !!s.desktop;
+  if ($('pTc')) $('pTc').hidden = DESKTOP;
+  if ($('tTc')) $('tTc').hidden = DESKTOP;
+  TC_ENC = (s.tc && s.tc.enc) || '';
   seq = s.seq || 0;
   if (s.folder && !$('folder').value) $('folder').value = s.folder;
   if (!s.folder && !$('folder').value) $('folder').value = s.root || '';
@@ -2114,6 +2169,7 @@ $('btnRedoView').onclick = () => redoFiles(visibleFiles());
 let PV = {file:'', row:null, cues:[], drag:0, sel:-1, raf:0, gen:0, timer:0, playing:-2};
 const INLINE_RE = /\.(mp4|m4v|webm|mov)$/i;
 let DESKTOP = false;          // 桌面版（由 /api/state 的 desktop 决定）
+let TC_ENC = '';              // 在线转码用的编码器（qsv/vaapi/nvenc 核显/显卡，x264 CPU）
 
 function fmtClock(x){
   x = Math.max(0, x || 0);
@@ -2203,10 +2259,27 @@ function pvDur(){
   if (PV.dur > 0) return PV.dur;
   return (isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
 }
-function streamUrl(file, mode, start){
+const TC_BR_LABEL = {low:'低码率', mid:'标准码率', high:'高码率'};
+function tcQRY(tc){
+  if (!tc) return '';
+  const p = (tc || '').split(':');
+  return '&q=' + encodeURIComponent(p[0] || '') + '&br=' + encodeURIComponent(p[1] || 'mid');
+}
+function tcBody(tc){
+  const p = (tc || '').split(':');
+  return {q: p[0] || '', br: p[1] || ''};
+}
+function tcLabel(tc){
+  const p = (tc || '').split(':');
+  return p[0] ? (p[0] + 'p · ' + (TC_BR_LABEL[p[1]] || '标准码率')) : '';
+}
+function tcHwName(enc){
+  return ({qsv:'核显加速', vaapi:'核显加速', nvenc:'显卡加速'})[enc] || '';
+}
+function streamUrl(file, mode, start, tc){
   return '/api/stream?file=' + encodeURIComponent(file)
        + '&mode=' + encodeURIComponent(mode || '')
-       + '&start=' + (start || 0).toFixed(3);
+       + '&start=' + (start || 0).toFixed(3) + tcQRY(tc);
 }
 function setPlayIcon(){
   const v = $('pVideo');
@@ -2233,7 +2306,12 @@ function startStream(file, mode, start, gen, autoplay){
   PV.autoplay = autoplay !== false;
   v.onerror = () => {
     if (gen !== PV.gen) return;
-    if (PV.mode === 'copy')
+    if (PV.tc){
+      setPMsg('转码播放失败，可切回原画观看。', '切回原画', () => {
+        PV.tc = ''; if ($('pTc')) $('pTc').value = '';
+        prepareVideo(file, gen, false, PV.base);
+      });
+    } else if (PV.mode === 'copy')
       setPMsg('已解封装，但当前浏览器没有这个编码的解码器（多见于 HEVC）。',
               '转码播放', () => startStream(file, 'encode', PV.base, gen, true));
     else
@@ -2246,7 +2324,7 @@ function startStream(file, mode, start, gen, autoplay){
   v.ontimeupdate = updateBar;
   if (PV.base > 0) setPMsg('正在从 ' + fmtClock(PV.base) + ' 开始播放…');
   else setPMsg('');
-  v.src = streamUrl(file, PV.mode, PV.base);
+  v.src = streamUrl(file, PV.mode, PV.base, PV.tc);
   v.load();
   if (PV.autoplay) v.play().catch(() => {});
   updateBar();
@@ -2263,7 +2341,7 @@ function jumpTo(t){
   else seekTo(t);
 }
 
-function playDirect(file, gen){
+function playDirect(file, gen, startAt){
   if (gen !== PV.gen) return;
   const v = $('pVideo');
   PV.base = 0; PV.mode = ''; PV.ready = false; PV.streaming = false;
@@ -2273,7 +2351,11 @@ function playDirect(file, gen){
     setPMsg('浏览器播不了这个文件（封装或编码不支持）。',
             '仍然转码播放', () => prepareVideo(file, gen, true, pvTime()));
   };
-  v.onloadedmetadata = () => { PV.ready = true; updateBar(); };
+  v.onloadedmetadata = () => {
+    PV.ready = true;
+    if (startAt && startAt > 0 && isFinite(v.duration) && v.duration > startAt + 1) v.currentTime = startAt;
+    updateBar();
+  };
   v.oncanplay = () => {};
   v.onplay = setPlayIcon;
   v.onpause = setPlayIcon;
@@ -2285,13 +2367,14 @@ function playDirect(file, gen){
 
 async function prepareVideo(file, gen, forceEncode, startAt){
   if (gen !== PV.gen) return;
+  const seq = PV.pseq = (PV.pseq || 0) + 1;      // 作废上一次还没返回的 prepare
   setPMsg('正在检查这个文件…');
   let r;
-  try { r = await post('/api/prepare', {file, mode: forceEncode ? 'encode' : ''}); }
-  catch(e){ if (gen === PV.gen) setPMsg('预览准备失败：' + e); return; }
-  if (gen !== PV.gen) return;
+  try { r = await post('/api/prepare', Object.assign({file, mode: forceEncode ? 'encode' : ''}, tcBody(PV.tc))); }
+  catch(e){ if (gen === PV.gen && seq === PV.pseq) setPMsg('预览准备失败：' + e); return; }
+  if (gen !== PV.gen || seq !== PV.pseq) return;
   if (r.error){ setPMsg('无法预览：' + r.error); return; }
-  if (r.inline){ playDirect(file, gen); return; }
+  if (r.inline){ playDirect(file, gen, startAt || 0); return; }
   PV.dur = r.dur || 0;
   startStream(file, r.mode, startAt || 0, gen, true);
 }
@@ -2300,9 +2383,10 @@ async function openPreview(file){
   const row = ROW.get(file) || {file};
   clearTimeout(PV.timer);
   PV = {file, row, cues: [], drag: 0, sel: -1, raf: 0, playing: -2,
-        gen: (PV.gen || 0) + 1, timer: 0, base: 0, dur: 0, mode: '',
+        gen: (PV.gen || 0) + 1, timer: 0, base: 0, dur: 0, mode: '', tc: '', pseq: 0,
         ready: false, autoplay: true, streaming: false};
   const gen = PV.gen;
+  if ($('pTc')) $('pTc').value = '';          // 每个视频都从「原画（不转码）」开始
   $('pTitle').textContent = (file || '').split(/[\\/]/).pop();
   $('pPick').hidden = isRemFile(file);
   if ($('pOpenExt')) $('pOpenExt').hidden = !DESKTOP || isRemFile(file);
@@ -2439,6 +2523,19 @@ async function openLocalPlayer(file){
     if (r && r.error) alert(r.error);
   } catch(e){ alert('打开本机播放器失败：' + e); }
 }
+if ($('pTc')) $('pTc').addEventListener('change', e => {
+  // 手动切换在线转码档位：不等原视频加载 / 不探测文件，立即从当前位置切到转码流
+  if (!$('mPrev').classList.contains('show') || !PV.file) return;
+  PV.tc = e.target.value;
+  const t = pvTime();
+  if (PV.tc){
+    PV.pseq = (PV.pseq || 0) + 1;            // 作废还没返回的 prepare
+    setPMsg('正在切换到转码播放…');
+    startStream(PV.file, 'encode', t, PV.gen, true);
+  } else {
+    prepareVideo(PV.file, PV.gen, false, t); // 切回原画：直连或解封装
+  }
+});
 $('pOpenExt').onclick = () => openLocalPlayer(PV.file);
 $('tOpenExt').onclick = () => { if (TH.file) openLocalPlayer(TH.file); };
 document.addEventListener('keydown', e => {
@@ -2627,6 +2724,21 @@ $('btnProxyTest').onclick = async () => {
 const LIB = {libs: [], cur: '', artists: [], artist: null, loaded: false, req: 0, home: true, homeSeq: 0};
 let lbCur = '';
 
+/* 记住媒体库当前位置（首页 / 某库歌手墙 / 某位歌手的 MV 页）：刷新页面、去歌词页再点「媒体库」都回到原地 */
+function saveLibPos(){
+  try {
+    if (LIB.home || !LIB.cur) localStorage.removeItem('mvlyrics_libpos');
+    else localStorage.setItem('mvlyrics_libpos',
+      JSON.stringify({lib: LIB.cur, artist: LIB.artist ? LIB.artist.name : ''}));
+  } catch(e){}
+}
+function loadLibPos(){
+  try {
+    const p = JSON.parse(localStorage.getItem('mvlyrics_libpos') || 'null');
+    return (p && p.lib) ? p : null;
+  } catch(e){ return null; }
+}
+
 function switchView(name){
   const lib = name === 'lib';
   if (!lib) thClose();
@@ -2653,21 +2765,41 @@ function fallbackPhoto(name){
 }
 function photoUrl(name){ return '/api/photo?name=' + encodeURIComponent(name); }
 
-async function loadLibs(){
+async function loadLibs(restorePos){
   let r;
   try { r = await (await fetch('/api/libs')).json(); }
   catch(e){ r = {libs: []}; }
   LIB.libs = r.libs || [];
   LIB.loaded = true;
+  const pos = restorePos || null;
+  if (pos && pos.lib && LIB.libs.some(l => l.id === pos.lib)){
+    // 刷新/首次进入：回到上次的媒体库位置（歌手页或歌手墙）
+    LIB.home = false;
+    LIB.cur = pos.lib;
+    LIB.artist = null;
+    renderLibTabs();
+    openLib(pos.lib, pos.artist ? {name: pos.artist} : null);
+    return;
+  }
   if (LIB.home || !LIB.libs.some(l => l.id === LIB.cur)) showHome();
-  else { renderLibTabs(); openLib(LIB.cur); }
+  else { renderLibTabs(); openLib(LIB.cur, LIB.artist ? {name: LIB.artist.name} : null); }
 }
 
 function libInit(){
-  if (!LIB.loaded){ LIB.home = true; loadLibs(); }
-  else if (LIB.home) showHome();
-  else if (LIB.cur) openLib(LIB.cur);
-  else showHome();
+  if (!LIB.loaded){
+    const pos = loadLibPos();
+    LIB.home = !pos;
+    loadLibs(pos);
+    return;
+  }
+  if (LIB.home) { showHome(); return; }
+  if (LIB.cur){
+    renderLibTabs();
+    if (LIB.artist && LIB.artist.name) openArtist(LIB.artist);
+    else openLib(LIB.cur);
+    return;
+  }
+  showHome();
 }
 
 function renderLibTabs(){
@@ -2959,6 +3091,7 @@ function showHome(){
   LIB.home = true;
   LIB.cur = '';
   LIB.artist = null;
+  saveLibPos();
   LIB.req++;
   LIB.homeSeq++;
   setArtistBg('');
@@ -2995,6 +3128,7 @@ async function openLib(id, thenArtist, tries){
     LIB.home = false;
     LIB.cur = id;
     LIB.artist = null;
+    saveLibPos();
     $('libHome').hidden = true;
     $('libMV').hidden = true;
     $('libArtists').hidden = false;
@@ -3118,6 +3252,7 @@ function setArtistBg(name){
 
 function backToWall(){
   LIB.artist = null;
+  saveLibPos();
   setArtistBg('');
   $('libMV').hidden = true;
   $('libArtists').hidden = false;
@@ -3127,6 +3262,7 @@ function backToWall(){
 
 async function openArtist(a){
   LIB.artist = a;
+  saveLibPos();
   $('libArtists').hidden = true;
   $('libMV').hidden = false;
   $('mvName').textContent = a.name;
@@ -3451,7 +3587,7 @@ async function artistRefreshInfo(){
 }
 
 /* 媒体库事件绑定 */
-$('btnLib').onclick = () => { LIB.home = true; switchView('lib'); };
+$('btnLib').onclick = () => switchView('lib');   // 回到上次的媒体库位置（歌手页 / 歌手墙 / 首页）
 $('libExit').onclick = () => switchView('lyrics');
 $('libAdd').onclick = () => openLibModal();
 $('libBack').onclick = backToWall;
@@ -3722,7 +3858,8 @@ $('lbSave').onclick = async () => {
 };
 
 /* ================= 全屏播放器（剧场） ================= */
-const TH = {file:'', row:null, cues: [], base: 0, dur: 0, mode: '', streaming: false, gen: 0,
+const TH = {file:'', row:null, cues: [], base: 0, dur: 0, mode: '', tc: '', hw: '', artistText: '',
+            streaming: false, gen: 0, pseq: 0,
             raf: 0, playing: -2, hideT: 0, wasPlaying: false, adjusting: false, triedEnc: false};
 
 function thTime(){ return (TH.base || 0) + ($('tVideo').currentTime || 0); }
@@ -3792,6 +3929,13 @@ function thStartStream(file, mode, start, gen, autoplay){
   TH.autoplay = autoplay !== false;
   v.onerror = () => {
     if (gen !== TH.gen) return;
+    if (TH.tc){
+      TH.tc = ''; TH.hw = ''; if ($('tTc')) $('tTc').value = '';
+      thRefreshMeta();
+      thMsg('转码播放失败，正在切回原画…');
+      thPrepare(file, gen, false, TH.base);
+      return;
+    }
     if (TH.mode === 'copy' && !TH.triedEnc){
       TH.triedEnc = true;
       thMsg('正在转码播放…');
@@ -3806,7 +3950,7 @@ function thStartStream(file, mode, start, gen, autoplay){
   v.onpause = thOnPause;
   if (TH.base > 0) thMsg('正在从 ' + fmtClock(TH.base) + ' 开始播放…');
   else thMsg('');
-  v.src = streamUrl(file, TH.mode, TH.base);
+  v.src = streamUrl(file, TH.mode, TH.base, TH.tc);
   v.load();
   if (TH.autoplay) v.play().catch(() => {});
   thUpdateBar();
@@ -3824,7 +3968,7 @@ function thSeek(t){
   }
 }
 
-function thPlayDirect(file, gen){
+function thPlayDirect(file, gen, startAt){
   if (gen !== TH.gen) return;
   const v = $('tVideo');
   TH.base = 0; TH.mode = ''; TH.ready = false; TH.streaming = false;
@@ -3834,7 +3978,11 @@ function thPlayDirect(file, gen){
     thMsg('正在转码播放…');
     thPrepare(file, gen, true, thTime());
   };
-  v.onloadedmetadata = () => { TH.ready = true; thUpdateBar(); };
+  v.onloadedmetadata = () => {
+    TH.ready = true;
+    if (startAt && startAt > 0 && isFinite(v.duration) && v.duration > startAt + 1) v.currentTime = startAt;
+    thUpdateBar();
+  };
   v.oncanplay = () => {};
   v.onplay = thOnPlay;
   v.onpause = thOnPause;
@@ -3846,15 +3994,27 @@ function thPlayDirect(file, gen){
 
 async function thPrepare(file, gen, forceEncode, startAt){
   if (gen !== TH.gen) return;
+  const seq = TH.pseq = (TH.pseq || 0) + 1;      // 作废上一次还没返回的 prepare
   thMsg('正在准备视频…');
   let r;
-  try { r = await post('/api/prepare', {file, mode: forceEncode ? 'encode' : ''}); }
-  catch(e){ if (gen === TH.gen) thMsg('播放失败：' + e); return; }
-  if (gen !== TH.gen) return;
+  try { r = await post('/api/prepare', Object.assign({file, mode: forceEncode ? 'encode' : ''}, tcBody(TH.tc))); }
+  catch(e){ if (gen === TH.gen && seq === TH.pseq) thMsg('播放失败：' + e); return; }
+  if (gen !== TH.gen || seq !== TH.pseq) return;
   if (r.error){ thMsg('无法播放：' + r.error); return; }
-  if (r.inline){ thPlayDirect(file, gen); return; }
+  TH.hw = r.tc ? (r.tc_hw || '') : '';
+  thRefreshMeta();
+  if (r.inline){ thPlayDirect(file, gen, startAt || 0); return; }
   TH.dur = r.dur || 0;
   thStartStream(file, r.mode, startAt || 0, gen, true);
+}
+
+function thRefreshMeta(){
+  let s = TH.artistText || '';
+  if (TH.tc){
+    const hw = tcHwName(TH.hw);
+    s += (s ? ' · ' : '') + '在线转码 ' + tcLabel(TH.tc) + (hw ? '（' + hw + '）' : '');
+  }
+  $('tArtist').textContent = s;
 }
 
 async function thLoadCues(gen){
@@ -3870,11 +4030,13 @@ async function openTheater(v, artistName){
   const gen = ++TH.gen;
   const file = v.file;
   TH.file = file; TH.row = v; TH.cues = []; TH.base = 0; TH.dur = 0; TH.mode = '';
+  TH.tc = ''; TH.hw = ''; TH.pseq = 0; if ($('tTc')) $('tTc').value = '';
   TH.streaming = false; TH.playing = -2; TH.triedEnc = false; TH.adjusting = false;
   const title = (v.title || '').trim() || (v.name || '').replace(/\.[^.]+$/, '');
   $('tName').textContent = title;
   if ($('tOpenExt')) $('tOpenExt').hidden = !DESKTOP || isRemFile(file);
-  $('tArtist').textContent = [artistName, v.srt ? '有字幕' : '无字幕'].filter(Boolean).join(' · ');
+  TH.artistText = [artistName, v.srt ? '有字幕' : '无字幕'].filter(Boolean).join(' · ');
+  thRefreshMeta();
   $('tSub').textContent = '';
   $('tMsg').classList.remove('show');
   $('tTime').textContent = '00:00 / --:--';
@@ -3910,6 +4072,7 @@ function thClose(){
   v.removeAttribute('src'); v.load();
   th.hidden = true;
   TH.file = ''; TH.cues = []; TH.base = 0; TH.streaming = false; TH.adjusting = false;
+  TH.tc = ''; TH.hw = '';
   if (document.fullscreenElement === th) document.exitFullscreen().catch(() => {});
   thMsg('');
 }
@@ -3921,6 +4084,21 @@ function thFullscreen(){
   thShowUI();
 }
 
+if ($('tTc')) $('tTc').addEventListener('change', e => {
+  // 手动切换在线转码档位：不等原视频加载 / 不探测文件，立即从当前位置切到转码流
+  if ($('theater').hidden || !TH.file) return;
+  TH.tc = e.target.value;
+  TH.hw = TH.tc ? TC_ENC : '';
+  thRefreshMeta();
+  const t = thTime();
+  if (TH.tc){
+    TH.pseq = (TH.pseq || 0) + 1;            // 作废还没返回的 prepare
+    thMsg('正在切换到转码播放…');
+    thStartStream(TH.file, 'encode', t, TH.gen, true);
+  } else {
+    thPrepare(TH.file, TH.gen, false, t);    // 切回原画：直连或解封装
+  }
+});
 $('tAdjust').onclick = async () => {
   if (!TH.file) return;
   TH.adjusting = true;

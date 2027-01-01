@@ -8,9 +8,10 @@ ENV TZ=Asia/Shanghai \
     MVS_ROOT=/mv \
     MVS_PORT=20213
 
-# ffmpeg 用来读视频时长/前奏；中文字体不装（纯 Web 不需要）
+# ffmpeg 用来读视频时长/前奏 + 在线转码；intel-media-va-driver 提供核显 VAAPI 驱动
+# （配合 docker run --device /dev/dri:/dev/dri 使用，不映射也能启动，只是转码走 CPU）
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg tzdata \
+ && apt-get install -y --no-install-recommends ffmpeg intel-media-va-driver tzdata \
  && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
  && rm -rf /var/lib/apt/lists/*
 

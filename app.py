@@ -55,7 +55,7 @@ _spec = importlib.util.spec_from_loader('mvs_core', _loader)
 core = importlib.util.module_from_spec(_spec)
 _loader.exec_module(core)
 
-VERSION = '4.10'
+VERSION = '4.11'
 DESKTOP = bool(os.environ.get('MVS_DESKTOP'))    # 桌面版：只绑本机；按真实编码决定是否走本机 ffmpeg
 
 # ---------------- 配置（网页端可改） ----------------
@@ -184,6 +184,155 @@ STREAM_SEM = threading.Semaphore(3)                # 同时最多 3 路预览
 PROBE = {}                                         # (path,size,mtime) -> 探测结果
 PROBE_LOCK = threading.Lock()
 
+# ---------------- 在线转码（外网低速预览用，默认关闭） ----------------
+# 默认所有播放都走原片/解封装，不转码；只有用户在前端手动选了档位，请求里带
+# q=360/480/720/1080、br=low/mid/high 才重新编码并按档位限分辨率、限码率。
+# 编码优先用核显（Intel QSV / VAAPI、NVIDIA NVENC），探测不到可用硬件时退回 CPU(libx264)。
+TC_RES = {
+    '360':  {'w': 640,  'low': 350,  'mid': 600,  'high': 1000},
+    '480':  {'w': 854,  'low': 550,  'mid': 900,  'high': 1500},
+    '720':  {'w': 1280, 'low': 1000, 'mid': 1800, 'high': 3000},
+    '1080': {'w': 1920, 'low': 1800, 'mid': 3500, 'high': 5500},
+}
+TC_BRS = ('low', 'mid', 'high')
+TC_SEM = threading.Semaphore(2)                    # 转码单独限流，不被卡住的预览/解封装占满
+TC_LOCK = threading.Lock()
+
+
+def _tc_sel(q_res, q_br=''):
+    """解析在线转码档位 (res, br)；不是合法档位返回 None。br 缺省 mid。"""
+    res = (q_res or '').strip()
+    if res not in TC_RES:
+        return None
+    br = (q_br or '').strip().lower()
+    if br not in TC_BRS:
+        br = 'mid'
+    return res, br
+
+
+def _tc_parse(spec):
+    """解析 '720:low' 这种档位串（stream_cmd 的 quality 参数）。"""
+    res, _, br = (spec or '').partition(':')
+    return _tc_sel(res, br)
+
+
+def _tc_opts(res, br):
+    """返回 (宽度上限, 视频码率 kbps, 音频码率 kbps)。"""
+    p = TC_RES[res]
+    return p['w'], p[br], (96 if br == 'low' else 128)
+TC_INFO = {'done': False, 'enc': 'x264', 'gpu': False, 'ffmpeg': '',
+           'tests': {}, 'encoders': [], 'hwaccels': [], 'dri': []}
+
+
+def tc_ffmpeg_exe():
+    """转码用的 ffmpeg：优先 /app/ffmpeg（带 VAAPI/QSV 的完整版），其次系统 ffmpeg，最后自带的。"""
+    for p in (os.environ.get('MVS_FFMPEG') or '', os.path.join(HERE, 'ffmpeg'),
+              '/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg'):
+        if p and os.path.isfile(p):
+            try:
+                if not os.access(p, os.X_OK):
+                    os.chmod(p, 0o755)
+                return p
+            except OSError:
+                pass
+    return core.ffmpeg_exe()
+
+
+def _tc_gpu_env():
+    """给转码子进程准备驱动/库搜索路径：/app/gpu 下放了 iHD 驱动及其依赖时用。"""
+    env = dict(os.environ)
+    gpu = os.path.join(HERE, 'gpu')
+    if os.path.isdir(gpu):
+        libdirs = [gpu] + [os.path.join(gpu, d) for d in ('lib', 'lib64')]
+        libdirs = [d for d in libdirs if os.path.isdir(d)]
+        if libdirs:
+            old = env.get('LD_LIBRARY_PATH') or ''
+            env['LD_LIBRARY_PATH'] = ':'.join(libdirs + ([old] if old else []))
+        dri = os.path.join(gpu, 'dri')
+        if os.path.isdir(dri):
+            env.setdefault('LIBVA_DRIVERS_PATH', dri)
+        env.setdefault('LIBVA_DRIVER_NAME', 'iHD')
+    return env
+
+
+def _tc_run_test(exe, kind):
+    """真编 0.4 秒黑帧：能跑通才认为这种硬件编码可用。"""
+    base = [exe, '-hide_banner', '-v', 'error', '-nostdin',
+            '-f', 'lavfi', '-i', 'color=c=black:s=256x144:r=25:d=0.4']
+    dri = '/dev/dri/renderD128'
+    if kind == 'qsv':
+        if not os.path.exists(dri):
+            return False, '没有 /dev/dri/renderD128（容器没映射核显）'
+        cmd = base + ['-vf', 'format=nv12', '-c:v', 'h264_qsv', '-f', 'null', '-']
+    elif kind == 'vaapi':
+        if not os.path.exists(dri):
+            return False, '没有 /dev/dri/renderD128（容器没映射核显）'
+        cmd = base + ['-vaapi_device', dri, '-vf', 'format=nv12,hwupload',
+                      '-c:v', 'h264_vaapi', '-f', 'null', '-']
+    elif kind == 'nvenc':
+        cmd = base + ['-vf', 'format=nv12', '-c:v', 'h264_nvenc', '-f', 'null', '-']
+    else:
+        return False, 'unknown'
+    try:
+        p = subprocess.run(cmd, capture_output=True, timeout=25, env=_tc_gpu_env(),
+                           creationflags=getattr(core, 'NO_WINDOW', 0))
+    except Exception as e:
+        return False, f'{type(e).__name__}: {e}'
+    if p.returncode == 0:
+        return True, ''
+    lines = (p.stderr or b'').decode('utf-8', 'ignore').strip().splitlines()
+    return False, (lines[-1][:240] if lines else f'ffmpeg 退出码 {p.returncode}')
+
+
+def tc_info(force=False):
+    """探测一次可用的转码编码器并缓存（给 /api/state 和 /api/tc_probe 用）。"""
+    with TC_LOCK:
+        if TC_INFO.get('done') and not force:
+            return dict(TC_INFO)
+        exe = tc_ffmpeg_exe()
+        info = {'done': True, 'enc': 'x264', 'gpu': False, 'ffmpeg': exe or '',
+                'tests': {}, 'encoders': [], 'hwaccels': [], 'dri': []}
+        try:
+            info['dri'] = sorted(os.listdir('/dev/dri')) if os.path.isdir('/dev/dri') else []
+        except OSError:
+            pass
+        if exe:
+            try:
+                r = subprocess.run([exe, '-hide_banner', '-nostdin', '-encoders'],
+                                   capture_output=True, timeout=15,
+                                   creationflags=getattr(core, 'NO_WINDOW', 0))
+                s = ((r.stdout or b'') + (r.stderr or b'')).decode('utf-8', 'ignore')
+                info['encoders'] = sorted(k for k in ('h264_qsv', 'h264_vaapi', 'h264_nvenc', 'libx264')
+                                          if re.search(r'\b' + k + r'\b', s))
+            except Exception:
+                pass
+            try:
+                r = subprocess.run([exe, '-hide_banner', '-nostdin', '-hwaccels'],
+                                   capture_output=True, timeout=15,
+                                   creationflags=getattr(core, 'NO_WINDOW', 0))
+                s = (r.stdout or b'').decode('utf-8', 'ignore')
+                info['hwaccels'] = [x.strip() for x in s.splitlines()[1:] if x.strip()]
+            except Exception:
+                pass
+            if os.environ.get('MVS_TC_GPU', '1') != '0':
+                for kind in ('qsv', 'vaapi', 'nvenc'):
+                    if 'h264_' + kind not in info['encoders']:
+                        continue
+                    ok, err = _tc_run_test(exe, kind)
+                    info['tests'][kind] = 'ok' if ok else err
+                    if ok and info['enc'] == 'x264':
+                        info['enc'] = kind
+                        info['gpu'] = True
+        TC_INFO.update(info)
+        return dict(TC_INFO)
+
+
+def _tc_warm():
+    try:
+        tc_info()
+    except Exception:
+        pass
+
 
 def _probe_media(exe, path):
     """一次 `ffmpeg -i` 读出时长 / 编码 / 像素格式 / 分辨率。
@@ -289,11 +438,13 @@ def probe_media(path):
     return info
 
 
-def stream_cmd(exe, path, info, mode, start=0.0, input_seek=False):
+def stream_cmd(exe, path, info, mode, start=0.0, input_seek=False, quality=None, tc=None):
     """拼「直接推流」的 ffmpeg 命令：fMP4 碎片化输出到 stdout。
 
     input_seek=True 时把 -ss 放在 -i 前面（输入侧 seek），网络挂载的 MKV/TS
     可以直接按 Range 跳到目标位置，不用从头把整段读一遍。
+    quality 非空 = 用户手动选了在线转码档位（'720:low' 这种 分辨率:码率）：限分辨率、
+    限码率，优先用 tc 里探测到的核显编码器（qsv/vaapi/nvenc），否则 CPU libx264。
     """
     cmd = [exe, '-hide_banner', '-nostdin', '-v', 'error']
     if input_seek and start and start > 0.05:
@@ -311,18 +462,41 @@ def stream_cmd(exe, path, info, mode, start=0.0, input_seek=False):
             cmd += ['-tag:v', 'hvc1']
     else:
         h = info['h'] or 0
-        if DESKTOP:
-            # 桌面版本机转码：保留 1080p，画质比网页版更高（本机 CPU 余量更大）
-            preset = 'ultrafast' if h >= 1600 else 'veryfast'
-            w = 1920 if h > 800 else 1280
-            crf = '23' if preset == 'ultrafast' else '22'
+        sel = _tc_parse(quality) if (quality and not DESKTOP) else None
+        if sel:
+            # 在线转码档位（外网低速预览）：按档位限分辨率 + 限码率，优先核显
+            w, vbr, abr = _tc_opts(sel[0], sel[1])
+            enc = (tc or {}).get('enc') or 'x264'
+            rate = ['-b:v', f"{vbr}k", '-maxrate', f"{vbr}k",
+                    '-bufsize', f"{vbr * 2}k"]
+            vf = f"scale='min({w},iw)':-2"
+            if enc == 'qsv':
+                cmd += ['-vf', vf + ',format=nv12', '-c:v', 'h264_qsv',
+                        '-preset', 'veryfast', '-g', '50'] + rate
+            elif enc == 'vaapi':
+                cmd += ['-vaapi_device', '/dev/dri/renderD128',
+                        '-vf', vf + ',format=nv12,hwupload',
+                        '-c:v', 'h264_vaapi', '-g', '50'] + rate
+            elif enc == 'nvenc':
+                cmd += ['-vf', vf + ',format=nv12', '-c:v', 'h264_nvenc',
+                        '-preset', 'p4', '-g', '50'] + rate
+            else:
+                cmd += ['-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high',
+                        '-g', '50', '-vf', vf + ',format=yuv420p'] + rate
+            cmd += ['-c:a', 'aac', '-b:a', f"{abr}k", '-ac', '2']
         else:
-            preset = 'ultrafast' if h >= 1440 else 'veryfast'
-            w = 960 if h > 800 else 1280
-            crf = '24'
-        cmd += ['-c:v', 'libx264', '-preset', preset, '-crf', crf,
-                '-vf', f"scale='min({w},iw)':-2",
-                '-c:a', 'aac', '-b:a', '160k', '-ac', '2']
+            if DESKTOP:
+                # 桌面版本机转码：保留 1080p，画质比网页版更高（本机 CPU 余量更大）
+                preset = 'ultrafast' if h >= 1600 else 'veryfast'
+                w = 1920 if h > 800 else 1280
+                crf = '23' if preset == 'ultrafast' else '22'
+            else:
+                preset = 'ultrafast' if h >= 1440 else 'veryfast'
+                w = 960 if h > 800 else 1280
+                crf = '24'
+            cmd += ['-c:v', 'libx264', '-preset', preset, '-crf', crf,
+                    '-vf', f"scale='min({w},iw)':-2",
+                    '-c:a', 'aac', '-b:a', '160k', '-ac', '2']
     cmd += ['-movflags', 'frag_keyframe+empty_moov+default_base_moof',
             '-f', 'mp4', 'pipe:1']
     return cmd
@@ -3388,6 +3562,9 @@ class Handler(BaseHTTPRequestHandler):
             st['proxy'] = _mask_url_auth(core.PROXY)
             st['yt'] = core.ytdlp_info()
             st['desktop'] = DESKTOP
+            st['tc'] = {'done': bool(TC_INFO.get('done')),
+                        'enc': TC_INFO.get('enc') or 'x264',
+                        'gpu': bool(TC_INFO.get('gpu'))}
             return self._json(st)
 
         if path == '/api/config':
@@ -3399,6 +3576,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == '/api/stream':
             return self._preview_stream(q)
+
+        if path == '/api/tc_probe':
+            force = (q.get('force') or [''])[0].strip().lower() in ('1', 'true', 'yes')
+            return self._json({'ok': True, **tc_info(force)})
 
         if path == '/api/browse':
             rawp = (q.get('path') or [ROOT])[0]
@@ -4398,33 +4579,53 @@ class Handler(BaseHTTPRequestHandler):
             if not entry or entry.get('is_dir'):
                 return self._json({'error': '视频不存在'}, 404)
             want_enc = (body.get('mode') or '').lower() == 'encode'
-            is_inline_ext = rel.lower().endswith(INLINE_EXT) and not want_enc
+            sel = _tc_sel(body.get('q'), body.get('br'))
+            is_inline_ext = rel.lower().endswith(INLINE_EXT) and not want_enc and not sel
             if is_inline_ext and not DESKTOP:
                 return self._json({'ok': True, 'inline': True})
-            try:
-                info = probe_media_remote(lib, rel, rawf)
-            except RemoteError as e:
-                return self._json({'error': '读取远程视频信息失败：' + str(e)}, 502)
+            if sel:
+                # 手动转码：不读远程文件头（外网慢时这一步会卡），直接回报可转码
+                info = {'dur': 0.0, 'vcodec': '', 'acodec': '', 'pix': '', 'h': 0}
+            else:
+                try:
+                    info = probe_media_remote(lib, rel, rawf)
+                except RemoteError as e:
+                    return self._json({'error': '读取远程视频信息失败：' + str(e)}, 502)
             if is_inline_ext and _inline_ok(info):
                 return self._json({'ok': True, 'inline': True})
-            mode = 'encode' if want_enc else _pick_mode(info)
-            return self._json({'ok': True, 'inline': False, 'mode': mode,
-                               'dur': round(info['dur'] or 0, 2),
-                               'vcodec': info['vcodec'], 'acodec': info['acodec']})
+            mode = 'encode' if (want_enc or sel) else _pick_mode(info)
+            out = {'ok': True, 'inline': False, 'mode': mode,
+                   'dur': round(info['dur'] or 0, 2),
+                   'vcodec': info['vcodec'], 'acodec': info['acodec']}
+            if sel:
+                out['tc'] = sel[0]
+                out['tc_br'] = sel[1]
+                out['tc_hw'] = tc_info().get('enc') or 'x264'
+            return self._json(out)
         f = safe_path(rawf)
         if not f or not os.path.isfile(f) or not f.lower().endswith(core.VIDEO_EXT):
             return self._json({'error': '视频不存在或不在挂载目录里'}, 400)
         want_enc = (body.get('mode') or '').lower() == 'encode'
-        is_inline_ext = f.lower().endswith(INLINE_EXT) and not want_enc
+        sel = _tc_sel(body.get('q'), body.get('br'))
+        is_inline_ext = f.lower().endswith(INLINE_EXT) and not want_enc and not sel
         if is_inline_ext and not DESKTOP:
             return self._json({'ok': True, 'inline': True})
-        info = probe_media(f)
+        if sel:
+            # 手动转码：不需要读文件头（探测大文件/网络盘可能很慢），立刻回报
+            info = {'dur': 0.0, 'vcodec': '', 'acodec': '', 'pix': '', 'h': 0}
+        else:
+            info = probe_media(f)
         if is_inline_ext and _inline_ok(info):
             return self._json({'ok': True, 'inline': True})
-        mode = 'encode' if want_enc else _pick_mode(info)
-        return self._json({'ok': True, 'inline': False, 'mode': mode,
-                           'dur': round(info['dur'] or 0, 2),
-                           'vcodec': info['vcodec'], 'acodec': info['acodec']})
+        mode = 'encode' if (want_enc or sel) else _pick_mode(info)
+        out = {'ok': True, 'inline': False, 'mode': mode,
+               'dur': round(info['dur'] or 0, 2),
+               'vcodec': info['vcodec'], 'acodec': info['acodec']}
+        if sel:
+            out['tc'] = sel[0]
+            out['tc_br'] = sel[1]
+            out['tc_hw'] = tc_info().get('enc') or 'x264'
+        return self._json(out)
 
     def _preview_stream(self, q):
         """把 AVI/MKV/TS 边解封装/转码边推给浏览器；不落地任何文件。"""
@@ -4444,7 +4645,9 @@ class Handler(BaseHTTPRequestHandler):
             if not f or not os.path.isfile(f) or not f.lower().endswith(core.VIDEO_EXT):
                 return self._json({'error': '视频不存在'}, 404)
             input_src = f
-        exe = core.ffmpeg_exe()
+        sel = _tc_sel((q.get('q') or [''])[0], (q.get('br') or [''])[0])
+        tc_spec = f'{sel[0]}:{sel[1]}' if sel else ''
+        exe = tc_ffmpeg_exe() if sel else core.ffmpeg_exe()
         if not exe:
             return self._json({'error': '容器里没有 ffmpeg（imageio-ffmpeg 没装）'}, 500)
         try:
@@ -4452,21 +4655,31 @@ class Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError):
             start = 0.0
         want = (q.get('mode') or [''])[0].lower()
-        if remote_stream:
+        if sel:
+            # 手动转码不需要源文件信息：跳过 probe，点了就立刻建转码进程，不在读文件头/等网络上卡住
+            info = {'dur': 0.0, 'vcodec': '', 'acodec': '', 'pix': '', 'h': 0}
+        elif remote_stream:
             try:
                 info = probe_media_remote(lib, rel, rawf)
             except RemoteError as e:
                 return self._json({'error': '读取远程视频信息失败：' + str(e)}, 502)
         else:
             info = probe_media(f)
-        mode = 'encode' if want == 'encode' else _pick_mode(info)
-        if not STREAM_SEM.acquire(blocking=False):
-            return self._json({'error': '同时在预览的视频太多了，关掉一个再试'}, 429)
+        mode = 'encode' if (want == 'encode' or sel) else _pick_mode(info)
+        tcinfo = tc_info() if sel else None
+        sem = TC_SEM if sel else STREAM_SEM
+        if not sem.acquire(blocking=False):
+            msg = '同时在转码的视频太多了，稍后再试' if sel else '同时在预览的视频太多了，关掉一个再试'
+            return self._json({'error': msg}, 429)
         p = None
         try:
-            p = subprocess.Popen(stream_cmd(exe, input_src, info, mode, start, input_seek=remote_stream),
-                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                 creationflags=getattr(core, 'NO_WINDOW', 0))
+            p = subprocess.Popen(
+                stream_cmd(exe, input_src, info, mode, start,
+                           input_seek=remote_stream or bool(sel),
+                           quality=tc_spec or None, tc=tcinfo),
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env=_tc_gpu_env() if sel else None,
+                creationflags=getattr(core, 'NO_WINDOW', 0))
             self.send_response(200)
             self.send_header('Content-Type', 'video/mp4')
             self.send_header('Cache-Control', 'no-store')
@@ -4490,7 +4703,7 @@ class Handler(BaseHTTPRequestHandler):
                     p.kill()
                 except OSError:
                     pass
-            STREAM_SEM.release()
+            sem.release()
 
     def _video(self, q):
         """MP4/MOV/WebM 直读（带 Range，能拖进度条）。远程文件按 Range 代理转发。"""
@@ -4709,6 +4922,7 @@ def main():
             pass
 
     threading.Thread(target=prewarm, daemon=True, name='pop-prewarm').start()
+    threading.Thread(target=_tc_warm, daemon=True, name='tc-warm').start()
     print(f'MV 歌词字幕 Web 版 v{VERSION}  http://0.0.0.0:{PORT}  根目录 {ROOT}', flush=True)
     try:
         srv.serve_forever()
